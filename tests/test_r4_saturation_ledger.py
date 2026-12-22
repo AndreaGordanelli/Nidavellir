@@ -65,7 +65,7 @@ def test_ledger_records_sweeps_coverage_and_hypotheses(operator, agent):
     hid = agent.post(f"/arenas/{arena}/hypotheses", json=contract()).json()["id"]
     agent.post(f"/arenas/{arena}/hypotheses/{hid}/tested",
                json={"contract_id": hid, "outcome": "refuted"})
-    agent.post(f"/arenas/{arena}/hypotheses", json=contract())
+    agent.post(f"/arenas/{arena}/hypotheses", json=contract(dedup_key="another idea"))
     _find(agent, arena, "A.sink")
     _find(agent, arena, "B.sink")
     r = _sweep(agent, arena, 2, reviewed=SURFACES[:3], planned=SURFACES)
