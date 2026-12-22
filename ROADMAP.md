@@ -20,7 +20,15 @@
 > that discovery work produces the verified, held-out material that makes
 > evaluation credible.
 
-## Current delivery order — updated 2026-10-18
+## Current focus — the research engine (proposed 2026-12-22)
+
+Nidavellir's first job is to hold the context of a long research effort over one codebase, and to let
+a human and an agent work on it as one line: direct, hypothesise, test, decide, report. The
+[research engine plan](docs/work-orders/2026-12-22-research-engine-plan.md) sets the design and order
+(RE-01 to RE-18 in [TODO.md](TODO.md)). Benchmark and Cyber Range stay supported but get no new features
+until it is done; they will reuse the same engine. This section takes precedence over the order below.
+
+## Delivery order before that — updated 2026-10-18
 
 [TODO.md](TODO.md) is the canonical ordered checklist with stable NV task IDs,
 dependencies and acceptance criteria. This roadmap retains product and design

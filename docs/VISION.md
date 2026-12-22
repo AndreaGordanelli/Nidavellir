@@ -115,6 +115,12 @@ the product is GUI-driven.
 
 ## Success
 
+First, for research: an operator can return to a campaign after weeks, see what is known, what was ruled
+out and why, direct a working agent, take over any of its steps, and decide a finding from linked
+evidence, without notes kept elsewhere.
+
+Later, for evaluation:
+
 Nidavellir succeeds when an operator can select two pinned security-agent builds,
 run them repeatedly against identical held-out active challenges, and determine
 from independently verified evidence exactly where capability, false positives,

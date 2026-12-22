@@ -1,10 +1,11 @@
 # Nidavellir — ordered delivery checklist
 
-Updated 2026-11-23: research-core work (F1–F4, R1–R4) registered with its follow-ups;
+Updated 2026-12-22: research engine plan registered. 2026-11-23: research-core work (F1–F4, R1–R4) registered with its follow-ups;
 repository workflow set up. Every item is worked as one GitHub issue → one branch → one
 PR that closes it (`CONTRIBUTING.md`); issue numbers are noted on each item.
-Priority order: FR-09 → PF-01 → UX-0 → OBS → UX-1 → trust boundary → structure → proof.
-P2 research items (NV-12/13/15) stay target-driven and can interleave.
+Priority order from 2026-12-22 (proposed): the research engine (RE-01 to RE-18), below. Benchmark and
+Cyber Range features are paused; they reuse the same engine later. Other open items wait unless an
+RE task names them.
 This is the canonical work queue. [ROADMAP.md](ROADMAP.md) retains product scope,
 design detail and legacy milestone mapping. Unchecked means unfinished.
 Verification is reproducible through the `make verify-*-live` gates, `scripts/verify-*-live.py` and `compose/acceptance/`.
@@ -17,6 +18,38 @@ reset and compare a changed agent or target. Docker-local is the first supported
 Discovery and evaluation both remain in scope; broader research features follow a
 demonstrated target need. Any MCP-capable BYO client can use the scoped gateway; Bughunt
 is one example, not a dependency, and live bounty campaigns stay outside this platform.
+
+## Research engine (proposed 2026-12-22, do first)
+
+Design, evidence and acceptance for each task:
+[research engine plan](docs/work-orders/2026-12-22-research-engine-plan.md).
+
+First delivery: RE-01, RE-02, RE-03, then RE-06 and RE-11.
+
+**Foundation**
+- [ ] **RE-01 — Campaign owns the research;** arenas are disposable. Includes TB-01.
+- [ ] **RE-02 — Every step linked** to actor, hypothesis and evidence; indexed HTTP ledger.
+- [ ] **RE-03 — Fewer wasted calls:** bounded PoC wait, draft-first findings, budget in each answer.
+
+**Context over the codebase**
+- [ ] **RE-04 — Code workspace for any language,** shared by human and agent. **Depends:** RE-01.
+- [ ] **RE-05 — Knowledge and resume packet,** with staleness by code revision. **Depends:** RE-02, RE-04.
+
+**Human and agent on the same line**
+- [ ] **RE-06 — Direction channel** from operator to a working agent. **Depends:** RE-01.
+- [ ] **RE-07 — Campaign page.** **Depends:** RE-02, RE-06; its code area needs RE-04.
+- [ ] **RE-08 — Hypothesis page and decision queue.** **Depends:** RE-02.
+- [ ] **RE-09 — Arena life and rechecks.** Closes RV-9, PLAT-R7 and PLAT-R8. **Depends:** RE-01.
+
+**Tools**
+- [ ] **RE-10 — Shared tool frame:** log, detail, act. Built with RE-11. **Depends:** RE-02.
+- [ ] **RE-11 — HTTP.** **Depends:** RE-02; *send to agent* needs RE-06.
+- [ ] **RE-12 — Confined PoC.** **RE-13 — Shell & logs.** **Depends:** RE-10.
+- [ ] **RE-14 — Code.** **Depends:** RE-04, RE-10.
+- [ ] **RE-15 — Browser.** **RE-16 — Files.** **RE-17 — Service forwards.** **Depends:** RE-10.
+
+**Proof**
+- [ ] **RE-18 — One real campaign** measured against the recorded baseline.
 
 ## P0 — trustworthy research runtime
 
