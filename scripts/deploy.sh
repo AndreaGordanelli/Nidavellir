@@ -17,6 +17,12 @@ up_stack() {  # $@: compose options and `up` arguments; infrastructure converges
     quiet "${COMPOSE[@]}" "$@" --wait --wait-timeout 180 "${SERVICES[@]}" || return 1
     quiet "${COMPOSE[@]}" "$@" --wait --wait-timeout 180 --force-recreate --no-deps "${APP[@]}"
 }
+# Its own step, because an import can outlast the service wait above; the `migrate` that `up`
+# runs again then has nothing to do. The limit is inside the container, so on a timeout the
+# migration is gone before a rollback restores the database.
+migrate_database() {
+    quiet "${COMPOSE[@]}" run --rm -T migrate timeout -k 30 3600 python -m migrate
+}
 [[ -n $REF ]] || { echo 'Usage: deploy.sh [--dry-run] <ref>' >&2; exit 2; }
 [[ -z $(git status --porcelain --untracked-files=all) ]] || { echo 'Dirty tree: abort (including dry-run)' >&2; exit 1; }
 PREVIOUS=$(git rev-parse HEAD)
@@ -47,6 +53,7 @@ if [[ $DRY_RUN == true ]]; then
     show git checkout --detach "$TARGET"
     show make release-check
     show "${COMPOSE[@]}" build
+    migrate_database
     up_stack up -d
     smoke
     echo '# On failure, recovery branch:'
@@ -131,6 +138,7 @@ preflight
 quiet make release-check
 quiet "${COMPOSE[@]}" build
 TOUCHED=true
+migrate_database
 up_stack up -d
 smoke
 STATUS=success

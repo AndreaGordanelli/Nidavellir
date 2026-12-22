@@ -25,6 +25,7 @@ if a[0]=="compose":
    if os.environ.get("POSTGRES_STOPPED")!="1": print("old-postgres")
   elif os.environ.get("NO_OLD_IDS")!="1": print("old-orchestrator\nold-postgres\nold-poc-runner-image\nold-worker")
  elif "up" in a and os.environ.get("FAIL_UP")=="1" and "--no-build" not in a: sys.exit(1)
+ elif "run" in a and "migrate" in a: sys.exit(int(os.environ.get("MIGRATE_EXIT","0")))
  elif "run" in a and "tar" in a:
   # Stand-in for the one-off root container: map its mount back to the host path
   # and, as root would, read files whatever their mode says.
@@ -230,6 +231,34 @@ class DeploymentToolingTests(unittest.TestCase):
         r = self.invoke("deploy", "--dry-run", "v-test")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(r.stdout.count("--force-recreate --no-deps webui agent-gateway beat worker orchestrator"), 2)
+
+    def test_migration_has_its_own_limit_before_services_start(self):
+        """2026-12-22: an import longer than the 180 s service wait would have been rolled back halfway."""
+        def index(calls, *words):
+            return next(i for i, c in enumerate(calls) if all(w in c for w in words))
+
+        r = self.invoke("deploy", "v-test")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        calls = self.calls()
+        step = index(calls, "run", "migrate")
+        self.assertLess(index(calls, "build"), step)
+        self.assertLess(step, index(calls, "up"))
+        # The limit runs inside the container: none is left writing while a rollback restores.
+        self.assertEqual(calls[step][calls[step].index("run"):], [
+            "run", "--rm", "-T", "migrate", "timeout", "-k", "30", "3600", "python", "-m", "migrate"])
+        # 124 is what `timeout` returns; any other failure takes the same path.
+        self.git("checkout", "-q", "--detach", self.previous)
+        r = self.invoke("deploy", "v-test", MIGRATE_EXIT="124")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertEqual(sorted(x["status"] for x in self.receipts()), ["rolled_back", "success"])
+        self.assertEqual(self.git("rev-parse", "HEAD").strip(), self.previous)
+        after = self.calls()[len(calls):]
+        after = after[index(after, "run", "migrate"):]
+        self.assertLess(index(after, "dropdb", "nidavellir"), index(after, "up"))
+        self.assertTrue(all("--no-build" in c for c in after if "up" in c))  # the new release never started
+        r = self.invoke("deploy", "--dry-run", "v-test")
+        self.assertEqual(r.stdout.count("run --rm -T migrate timeout -k 30 3600 python -m migrate"), 1)
+        self.assertLess(r.stdout.index("run --rm -T migrate"), r.stdout.index("up -d --wait"))
 
     def assert_postgres_refusal_changes_nothing(self, message, **variables):
         """2026-11-19: these refusals came after the snapshot and left its rollback tags behind."""
