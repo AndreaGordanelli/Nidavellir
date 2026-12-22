@@ -20,7 +20,7 @@
 > that discovery work produces the verified, held-out material that makes
 > evaluation credible.
 
-## Current focus — the research engine (proposed 2026-12-22)
+## Current focus — the research engine (approved 2026-12-22)
 
 Nidavellir's first job is to hold the context of a long research effort over one codebase, and to let
 a human and an agent work on it as one line: direct, hypothesise, test, decide, report. The

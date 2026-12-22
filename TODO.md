@@ -1,9 +1,9 @@
 # Nidavellir — ordered delivery checklist
 
-Updated 2026-12-22: research engine plan registered. 2026-11-23: research-core work (F1–F4, R1–R4) registered with its follow-ups;
+Updated 2026-12-22: research engine plan approved. 2026-11-23: research-core work (F1–F4, R1–R4) registered with its follow-ups;
 repository workflow set up. Every item is worked as one GitHub issue → one branch → one
 PR that closes it (`CONTRIBUTING.md`); issue numbers are noted on each item.
-Priority order from 2026-12-22 (proposed): the research engine (RE-01 to RE-18), below. Benchmark and
+Priority order from 2026-12-22: the research engine (RE-01 to RE-18), below. Benchmark and
 Cyber Range features are paused; they reuse the same engine later. Other open items wait unless an
 RE task names them.
 This is the canonical work queue. [ROADMAP.md](ROADMAP.md) retains product scope,
@@ -19,12 +19,12 @@ Discovery and evaluation both remain in scope; broader research features follow 
 demonstrated target need. Any MCP-capable BYO client can use the scoped gateway; Bughunt
 is one example, not a dependency, and live bounty campaigns stay outside this platform.
 
-## Research engine (proposed 2026-12-22, do first)
+## Research engine (approved 2026-12-22, do first)
 
 Design, evidence and acceptance for each task:
 [research engine plan](docs/work-orders/2026-12-22-research-engine-plan.md).
 
-First delivery: RE-01, RE-02, RE-03, then RE-06 and RE-11.
+First delivery, in this order: RE-01, RE-02, RE-03, RE-06, then RE-11 with the RE-10 frame it needs.
 
 **Foundation**
 - [ ] **RE-01 — Campaign owns the research;** arenas are disposable. Includes TB-01.

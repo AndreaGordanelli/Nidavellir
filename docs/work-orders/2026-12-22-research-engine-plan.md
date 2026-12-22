@@ -1,6 +1,7 @@
 # Research engine plan
 
-Date: 2026-12-22. Status: proposed, awaiting operator approval. No code has been changed.
+Date: 2026-12-22. Status: approved by the operator on 2026-12-22, with all four
+recommendations under *Decisions*.
 Task IDs below are registered in `TODO.md`, which stays the canonical queue.
 
 ## Goal
@@ -234,13 +235,14 @@ lifecycle, all independent of the campaign's purpose.
   direction channel accepts operators only.
 - **Interface sprawl.** One frame for all tools; no tool gets its own layout.
 
-## Decisions for the operator
+## Decisions
 
-1. **Campaign as the owner.** Recommended over a new "project" object: it already exists and holds
-   findings and disclosure.
-2. **Expired arenas are stopped and kept for 7 days.** Recommended; disk use is shown, and the
-   period can be changed.
-3. **Agents may deploy recheck arenas** from the campaign's allowlist, within the two-arena limit.
-   Recommended.
-4. **First delivery: Phase 1, then RE-06 and RE-11** ahead of the rest of their phases. Recommended: it
-   gives the operator a working HTTP tool and a way to steer early.
+Approved by the operator on 2026-12-22.
+
+1. **The campaign owns the research.** It already exists and holds findings and disclosure; no
+   new "project" object.
+2. **Expired research arenas are stopped and kept for 7 days.** Disk use is shown, and the period
+   can be changed.
+3. **Agents may deploy recheck arenas** from the campaign's allowlist, at most two live.
+4. **First delivery, in this order:** RE-01, RE-02, RE-03, RE-06, then RE-11 with the part of RE-10
+   it needs. It gives the operator a working HTTP tool and a way to steer early.
