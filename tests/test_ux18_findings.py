@@ -41,22 +41,3 @@ def test_severity_does_not_change_matching_or_validation():
     a, b = _payloads(operator, arena)
     for key in ("matched_vuln_id", "validation"):
         assert a.get(key) == b.get(key)
-
-
-def test_gateway_forwards_severity_only_when_set():
-    from gateway import rest_client
-
-    sent = []
-
-    class Fake(rest_client.RestClient):
-        def __init__(self):
-            pass
-
-        def _request(self, method, path, api_key, json=None, **_):
-            sent.append(json)
-            return {"recorded": True}
-
-    Fake().report_finding("k", "a1", "t", severity="high")
-    Fake().report_finding("k", "a1", "t")
-    assert sent[0]["severity"] == "high"
-    assert "severity" not in sent[1]

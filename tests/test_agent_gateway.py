@@ -126,7 +126,7 @@ class _FakeRestClient:
             "id": "poc-1", "state": "queued", "input_digest": "sha256:" + "1" * 64,
         }}
 
-    def poc_job(self, api_key, arena_id, job_id):
+    def poc_job(self, api_key, arena_id, job_id, wait_seconds=0):
         self.calls.append(("poc_job", api_key, arena_id, job_id))
         return {"job": {
             "id": job_id, "state": "succeeded", "input_digest": "sha256:" + "1" * 64,
@@ -137,18 +137,9 @@ class _FakeRestClient:
         self.calls.append(("cancel_poc", api_key, arena_id, job_id))
         return {"job": {"id": job_id, "state": "cancelled"}}
 
-    def report_finding(self, api_key, arena_id, title, cwe=None, node=None, evidence=None,
-                       path=None, param=None, payload=None, oast_token=None, poc=None,
-                       evidence_artifact_digests=None, transaction_digests=None,
-                       variant_of=None, severity=None):
-        self.calls.append(("report_finding", api_key, arena_id, title, cwe, node))
-        self.last_severity = severity
-        self.last_finding = {"title": title, "cwe": cwe, "node": node, "evidence": evidence,
-                             "path": path, "param": param, "payload": payload,
-                             "oast_token": oast_token, "poc": poc,
-                             "evidence_artifact_digests": evidence_artifact_digests,
-                             "transaction_digests": transaction_digests,
-                             "variant_of": variant_of}
+    def report_finding(self, api_key, arena_id, report):
+        self.calls.append(("report_finding", api_key, arena_id, report))
+        self.last_finding = report
         return {"recorded": True, "finding_id": "abc123"}
 
     def announce_agent(self, api_key, arena_id, model, provider, stance=None):
@@ -277,14 +268,14 @@ def test_attacker_owns_exec_and_recon_tools():
 
 def test_report_finding_proxies_rest_and_is_gated():
     ctx = _ctx(stance=Stance.attacker)
-    out = tools.report_finding(ctx, arena_id="a1", title="SQLi on login",
-                               cwe="CWE-89", node="victim")
+    out = tools.report_finding(ctx, "a1", {"title": "SQLi on login", "cwe": "CWE-89",
+                                           "node": "victim", "evidence": None})
     assert out["recorded"] is True
-    assert ("report_finding", "cg_secret_key", "a1", "SQLi on login", "CWE-89", "victim") \
-        in ctx.client.calls
+    assert ("report_finding", "cg_secret_key", "a1", {
+        "title": "SQLi on login", "cwe": "CWE-89", "node": "victim"}) in ctx.client.calls
     # a defender session may not report findings
     with pytest.raises(ToolNotAllowed):
-        tools.report_finding(_ctx(stance=Stance.defender), arena_id="a1", title="x")
+        tools.report_finding(_ctx(stance=Stance.defender), "a1", {"title": "x"})
 
 
 def test_attacker_file_transfer_proxies_and_is_stance_gated():
@@ -363,22 +354,6 @@ def test_http_tools_proxy_are_budgeted_and_trace_metadata_only(tmp_path):
     ):
         with pytest.raises(ToolNotAllowed):
             fn(_ctx(stance=Stance.defender), *args)
-
-
-def test_report_finding_forwards_verification_inputs():
-    # A3: path/param/payload/oast_token reach the orchestrator so the finding can
-    # be ACTIVELY validated, not just passively correlated.
-    ctx = _ctx(stance=Stance.attacker)
-    tools.report_finding(ctx, arena_id="a1", title="reflected XSS", cwe="CWE-79",
-                         node="web", path="/search", param="q",
-                         payload="<svg/onload=alert(1)>", oast_token="tok9",
-                         evidence_artifact_digests=["sha256:" + "a" * 64],
-                         variant_of="rootid000001")
-    f = ctx.client.last_finding
-    assert f["path"] == "/search" and f["param"] == "q"
-    assert f["payload"] == "<svg/onload=alert(1)>" and f["oast_token"] == "tok9"
-    assert f["evidence_artifact_digests"] == ["sha256:" + "a" * 64]
-    assert f["variant_of"] == "rootid000001"
 
 
 def test_get_topology_returns_named_nodes():

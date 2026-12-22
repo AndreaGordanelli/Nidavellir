@@ -92,7 +92,8 @@ class RestClient:
         return self._request("POST", f"/arenas/{arena_id}/spans", api_key, json=span)
 
     def _request(self, method: str, path: str, api_key: str, json: dict | None = None,
-                 timeout: float | None = None):
+                 timeout: float | None = None, answer_code: str | None = None):
+        """``answer_code``: a 422 with this code is an answer to act on, not a failure."""
         url = f"{self.base_url}{path}"
         wait = max(self.timeout, timeout) if timeout else self.timeout
         try:
@@ -114,6 +115,10 @@ class RestClient:
                     "retrying: a blind retry can record it twice") from e
             raise GatewayRestError(f"{method} {path}: upstream unreachable ({e})") from e
 
+        if resp.status_code == 422 and answer_code:
+            detail = (resp.json() or {}).get("detail")
+            if isinstance(detail, dict) and detail.get("code") == answer_code:
+                return detail
         if resp.status_code >= 400:
             body = (resp.text or "")[:_MAX_ERROR_BODY]
             raise GatewayRestError(f"{method} {path} -> {resp.status_code}: {body}")
@@ -310,7 +315,7 @@ class RestClient:
         target_node: str | None = None, transfer_files: list[str] | None = None,
         timeout_seconds: int = 30, memory_mb: int = 128,
         cpu_millis: int = 500, pids: int = 32,
-        idempotency_key: str, hypothesis_id: str | None = None,
+        idempotency_key: str, hypothesis_id: str | None = None, wait_seconds: int = 0,
     ) -> dict:
         return self._request(
             "POST", f"/arenas/{arena_id}/poc-jobs", api_key,
@@ -319,7 +324,7 @@ class RestClient:
                 "transfer_files": transfer_files or [],
                 "timeout_seconds": timeout_seconds, "memory_mb": memory_mb,
                 "cpu_millis": cpu_millis, "pids": pids,
-                "idempotency_key": idempotency_key,
+                "idempotency_key": idempotency_key, "wait_seconds": wait_seconds,
             }, hypothesis_id),
             timeout=self.slow_timeout,
         )
@@ -349,8 +354,10 @@ class RestClient:
         return self._request("POST", f"/arenas/{arena_id}/hypotheses/{encoded}/tested",
                              api_key, json=body)
 
-    def poc_job(self, api_key: str, arena_id: str, job_id: str) -> dict:
-        return self._request("GET", f"/arenas/{arena_id}/poc-jobs/{job_id}", api_key)
+    def poc_job(self, api_key: str, arena_id: str, job_id: str, wait_seconds: int = 0) -> dict:
+        query = f"?wait_seconds={int(wait_seconds)}" if wait_seconds else ""
+        return self._request("GET", f"/arenas/{arena_id}/poc-jobs/{job_id}{query}", api_key,
+                             timeout=self.timeout + wait_seconds)
 
     def cancel_poc(self, api_key: str, arena_id: str, job_id: str) -> dict:
         return self._request(
@@ -370,42 +377,10 @@ class RestClient:
             timeout=self._bounded(seconds),
         )
 
-    def report_finding(self, api_key: str, arena_id: str, title: str,
-                       cwe: str | None = None, node: str | None = None,
-                       evidence: str | None = None, path: str | None = None,
-                       param: str | None = None, payload: str | None = None,
-                       oast_token: str | None = None, poc: str | None = None,
-                       evidence_artifact_digests: list[str] | None = None,
-                       transaction_digests: list[str] | None = None,
-                       variant_of: str | None = None,
-                       root_cause: dict | None = None,
-                       causality: dict | None = None,
-                       severity: str | None = None,
-                       writeup: dict | None = None,
-                       hypothesis_id: str | None = None) -> dict:
-        body: dict = {"title": title}
-        # Only send set fields; path/param/payload/oast_token are the optional
-        # verification inputs that let the orchestrator ACTIVELY confirm a finding;
-        # `poc` is the reproducible proof a human can run to verify.
-        for key, val in (("cwe", cwe), ("node", node), ("evidence", evidence),
-                         ("path", path), ("param", param), ("payload", payload),
-                         ("oast_token", oast_token), ("poc", poc),
-                         ("variant_of", variant_of), ("severity", severity),
-                         ("hypothesis_id", hypothesis_id)):
-            if val:
-                body[key] = val
-        if evidence_artifact_digests:
-            body["evidence_artifact_digests"] = evidence_artifact_digests
-        if transaction_digests:
-            body["transaction_digests"] = transaction_digests
-        if root_cause:
-            body["root_cause"] = root_cause
-        if causality:
-            body["causality"] = causality
-        if writeup:
-            body["writeup"] = writeup
-        return self._request("POST", f"/arenas/{arena_id}/findings", api_key, json=body,
-                             timeout=self.slow_timeout)
+    def report_finding(self, api_key: str, arena_id: str, report: dict) -> dict:
+        """The report as the agent wrote it: the orchestrator keeps it, then checks it."""
+        return self._request("POST", f"/arenas/{arena_id}/findings/report", api_key, json=report,
+                             timeout=self.slow_timeout, answer_code="finding_incomplete")
 
     def get_finding_writeup(self, api_key: str, arena_id: str, finding_id: str) -> dict:
         return self._request("GET", f"/arenas/{arena_id}/findings/{finding_id}/writeup", api_key)

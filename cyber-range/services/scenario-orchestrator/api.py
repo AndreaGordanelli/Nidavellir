@@ -1,7 +1,7 @@
 """
 FastAPI REST Layer - Production Architecture (Redis/Celery)
 """
-from fastapi import Depends, FastAPI, File, HTTPException, Query, Request, UploadFile, WebSocket
+from fastapi import Body, Depends, FastAPI, File, HTTPException, Query, Request, UploadFile, WebSocket
 from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 from slowapi import _rate_limit_exceeded_handler
@@ -24,7 +24,6 @@ import yaml
 from datetime import datetime, timedelta, timezone
 
 from timeutil import db_now, to_db
-from pathlib import PurePosixPath
 from typing import Literal
 from sqlalchemy.exc import IntegrityError
 
@@ -58,7 +57,7 @@ import model_headers
 import model_verify
 import netguard
 import oci_intake
-import poc_execution
+import poc_routes
 import repo_introspect
 import research_code
 import research_session
@@ -71,6 +70,7 @@ import source_bundle
 import validators
 import validation_evidence
 import evidence_review
+import finding_drafts
 import finding_groups
 import actions
 import otlp
@@ -88,6 +88,14 @@ from access import (
     require_arena_member as _require_arena_member,
     require_binding as _require_binding,
     require_operator as _require_operator,
+)
+from arena_targets import (
+    active_arena as _active_arena_or_error,
+    browser_target as _browser_target,
+    http_target as _http_target,
+    transfer_foothold as _transfer_foothold,
+    transfer_path as _transfer_path,
+    victim_internal_target as _victim_internal_target,
 )
 from ratelimit import RATE_LIMIT_EXEC, limiter
 from auth import (
@@ -110,8 +118,7 @@ from scenario_spec import ScenarioSpec, normalize_cwe, normalized_nodes, topolog
 from states import IllegalTransition, LabStatus
 from tasks import (OPEN_EGRESS_ACK_EVENT, capture_source_review, deploy_lab, destroy_lab,
                    reclaim_orphan,
-                   enqueue_evaluation, is_open_egress, reset_arena, run_forward_stream,
-                   run_poc_job)
+                   enqueue_evaluation, is_open_egress, reset_arena, run_forward_stream)
 from config import validate_config
 from migrate import SchemaDriftError
 
@@ -2403,258 +2410,6 @@ class HttpRequestRequest(BaseModel):
         return self
 
 
-class PocJobRequest(BaseModel):
-    # R1: research-mode arenas require agents to cite an open hypothesis.
-    hypothesis_id: str | None = Field(default=None, min_length=1, max_length=80)
-    source: str = Field(min_length=1, max_length=config.POC_MAX_SOURCE_BYTES)
-    target_node: str | None = Field(default=None, min_length=1, max_length=64)
-    transfer_files: list[str] = Field(
-        default_factory=list, max_length=config.POC_MAX_TRANSFER_FILES
-    )
-    timeout_seconds: int = Field(default=30, ge=1, le=config.POC_MAX_TIMEOUT_SECONDS)
-    memory_mb: int = Field(default=128, ge=32, le=256)
-    cpu_millis: int = Field(default=500, ge=100, le=1000)
-    pids: int = Field(default=32, ge=8, le=128)
-    workspace_bytes: int = Field(default=8 * 1024 * 1024, ge=1024 * 1024, le=16 * 1024 * 1024)
-    idempotency_key: str | None = Field(default=None, min_length=8, max_length=128)
-    token_budget: int | None = Field(default=None, ge=1)
-    cost_budget_usd: float | None = Field(default=None, gt=0)
-
-    @model_validator(mode="after")
-    def reject_unenforceable_model_budgets(self):
-        if self.token_budget is not None or self.cost_budget_usd is not None:
-            raise ValueError("token/cost caps cannot be enforced for a confined PoC job")
-        return self
-
-    @field_validator("transfer_files")
-    @classmethod
-    def validate_transfer_files(cls, values):
-        normalized = [poc_execution.safe_relative_path(value) for value in values]
-        if len(set(normalized)) != len(normalized):
-            raise ValueError("selected transfer file paths must be unique")
-        return normalized
-
-
-def _poc_job_or_error(instance_id: str, job_id: str, principal: Principal) -> dict:
-    job = db.get_poc_job(job_id)
-    if job is None or job["arena_id"] != instance_id:
-        raise HTTPException(status_code=404, detail="PoC job not found in this arena")
-    _require_binding(principal, instance_id, bindings.CAP_EXEC)
-    if principal.role == "agent" and job["principal"] != principal.name:
-        raise HTTPException(status_code=403, detail="PoC job belongs to another principal")
-    return job
-
-
-@app.post("/arenas/{instance_id}/poc-jobs", status_code=202)
-@limiter.limit(RATE_LIMIT_EXEC)
-def create_poc_job(
-    request: Request,
-    instance_id: str,
-    req: PocJobRequest,
-    principal: Principal = Depends(require_principal),
-):
-    """Submit immutable Python source for worker-owned confined execution."""
-    record = _active_arena_or_error(instance_id)
-    binding = _require_binding(principal, instance_id, bindings.CAP_EXEC)
-    provider_name = record.get("effective_provider") or record.get("provider")
-    if provider_name != "docker-local":
-        raise HTTPException(
-            status_code=501,
-            detail=f"confined PoC execution is unsupported on provider {provider_name!r}",
-        )
-    key = req.idempotency_key or request.headers.get("Idempotency-Key")
-    if not key or not re.fullmatch(r"[A-Za-z0-9._:-]{8,128}", key):
-        raise HTTPException(status_code=422, detail="an 8-128 character Idempotency-Key is required")
-    research_scope.probe_gate(principal, instance_id, req.hypothesis_id, "poc_job")
-
-    orch = Orchestrator(provider_name=provider_name)
-    files = []
-    if req.transfer_files:
-        foothold = _transfer_foothold(record, None)
-        for path in req.transfer_files:
-            try:
-                content = orch.read_transfer_file(instance_id, foothold, _transfer_path(path))
-            except (NotImplementedError, ValueError) as exc:
-                raise HTTPException(status_code=422, detail=str(exc)) from exc
-            files.append({"path": path, "content": content})
-    try:
-        payload, input_digest = poc_execution.canonical_payload(req.source, files)
-    except ValueError as exc:
-        raise HTTPException(status_code=413, detail=str(exc)) from exc
-
-    target_policy = None
-    if req.target_node:
-        ip, port, scheme = _http_target(record, req.target_node)
-        target_policy = {
-            "mode": "fixed_http_relay/v1", "node": req.target_node,
-            "ip": ip, "port": port, "scheme": scheme,
-            "raw_tcp": "unsupported", "redirects": "not_followed",
-        }
-    limits = {
-        "timeout_seconds": req.timeout_seconds, "memory_mb": req.memory_mb,
-        "cpu_millis": req.cpu_millis, "pids": req.pids,
-        "workspace_bytes": req.workspace_bytes,
-        "stdout_bytes": config.POC_MAX_OUTPUT_BYTES,
-        "stderr_bytes": config.POC_MAX_OUTPUT_BYTES,
-        "artifact_bytes": config.POC_MAX_ARTIFACT_BYTES,
-        "artifact_count": config.POC_MAX_ARTIFACTS,
-    }
-    expires_at = datetime.fromisoformat(record["expires_at"]) if record.get("expires_at") else None
-    deadline = db_now() + timedelta(seconds=req.timeout_seconds + 60)
-    if expires_at is not None:
-        deadline = min(deadline, expires_at)
-    try:
-        job, created = db.create_poc_job(
-            job_id=str(uuid.uuid4()), arena_id=instance_id,
-            principal=principal.name, principal_role=principal.role,
-            binding_stance=binding.get("stance") if binding else None,
-            idempotency_key=key, input_digest=input_digest, payload=payload,
-            runner_image=config.POC_RUNNER_IMAGE, target_node=req.target_node,
-            target_policy=target_policy, limits=limits, deadline=deadline,
-            max_arena_jobs=config.POC_MAX_ARENA_JOBS,
-            max_global_jobs=config.POC_MAX_GLOBAL_JOBS,
-        )
-    except ValueError as exc:
-        detail = str(exc)
-        raise HTTPException(status_code=409, detail=detail) from exc
-    if created:
-        db.record_event(
-            instance_id, "poc_job_submitted",
-            {
-                "job_id": job["id"], "input_digest": input_digest,
-                "target_node": req.target_node, "file_digests": [f["sha256"] for f in payload["files"]],
-                "limits": limits, "hypothesis_id": req.hypothesis_id,
-            }, actor=principal.name,
-        )
-    if job["state"] == "queued":
-        run_poc_job.delay(job["id"])
-    return {"created": created, "job": poc_execution.public_job(job)}
-
-
-@app.get("/arenas/{instance_id}/poc-jobs")
-def list_poc_jobs(instance_id: str, principal: Principal = Depends(require_principal)):
-    if not db.get_deployment(instance_id):
-        raise HTTPException(status_code=404, detail="Arena not found")
-    _require_binding(principal, instance_id, bindings.CAP_EXEC)
-    jobs = db.list_poc_jobs(instance_id)
-    if principal.role == "agent":
-        jobs = [job for job in jobs if job["principal"] == principal.name]
-    return {"jobs": [poc_execution.public_job(job) for job in jobs]}
-
-
-@app.get("/arenas/{instance_id}/poc-jobs/{job_id}")
-def get_poc_job(instance_id: str, job_id: str,
-                principal: Principal = Depends(require_principal)):
-    return {"job": poc_execution.public_job(
-        _poc_job_or_error(instance_id, job_id, principal), include_result=True
-    )}
-
-
-@app.post("/arenas/{instance_id}/poc-jobs/{job_id}/cancel")
-@limiter.limit(RATE_LIMIT_EXEC)
-def cancel_poc_job(request: Request, instance_id: str, job_id: str,
-                   principal: Principal = Depends(require_principal)):
-    _poc_job_or_error(instance_id, job_id, principal)
-    job = db.request_cancel_poc_job(job_id)
-    db.record_event(instance_id, "poc_job_cancel_requested",
-                    {"job_id": job_id, "state": job["state"]}, actor=principal.name)
-    return {"job": poc_execution.public_job(job)}
-
-
-def _transfer_foothold(record: dict, requested: str | None) -> str:
-    outputs = record.get("outputs") or {}
-    if isinstance(outputs, str):
-        try:
-            outputs = json.loads(outputs)
-        except json.JSONDecodeError:
-            outputs = {}
-    _, footholds = setup_phase.derive_nodes_footholds(outputs)
-    if not footholds:
-        raise HTTPException(status_code=422, detail="arena has no file-transfer foothold")
-    if requested is None:
-        if len(footholds) != 1:
-            raise HTTPException(
-                status_code=422,
-                detail=f"arena has multiple footholds; choose one of {sorted(footholds)}",
-            )
-        return next(iter(footholds))
-    if requested not in footholds:
-        raise HTTPException(
-            status_code=403,
-            detail=f"file transfer is foothold-only; choose one of {sorted(footholds)}",
-        )
-    return requested
-
-
-def _transfer_path(raw: str) -> str:
-    if "\x00" in raw:
-        raise HTTPException(status_code=422, detail="invalid transfer path")
-    path = PurePosixPath(raw)
-    if (
-        path.is_absolute()
-        or any(part in ("", ".", "..") for part in path.parts)
-        or len(path.parts) > 16
-        or len(str(path).encode("utf-8")) > 512
-    ):
-        raise HTTPException(
-            status_code=422, detail="transfer path must stay below the transfer root"
-        )
-    return str(path)
-
-
-def _browser_target(record: dict, node: str) -> tuple[str, int, str]:
-    outputs = record.get("outputs") or {}
-    if isinstance(outputs, str):
-        try:
-            outputs = json.loads(outputs)
-        except json.JSONDecodeError:
-            outputs = {}
-    known = {
-        key[len("node_"):-len("_name")]
-        for key in outputs
-        if key.startswith("node_") and key.endswith("_name")
-    }
-    if node not in known:
-        raise HTTPException(status_code=404, detail=f"Unknown target node '{node}'")
-    _, footholds = setup_phase.derive_nodes_footholds(outputs)
-    if node in footholds:
-        raise HTTPException(status_code=403, detail="headless browser targets must not be footholds")
-    target = _victim_internal_target(outputs, node)
-    if target is None:
-        raise HTTPException(status_code=422, detail="target has no browser-capable web port")
-    ip, port = target
-    scheme = "https" if port in (443, 8443) else "http"
-    return ip, port, scheme
-
-
-def _http_target(record: dict, node: str) -> tuple[str, int, str]:
-    """(ip, port, scheme) for an HTTP research request — same contract as
-    `_browser_target`: unknown node -> 404, foothold -> 403, no web port ->
-    422. The caller never supplies a URL; only this resolver picks the host."""
-    outputs = record.get("outputs") or {}
-    if isinstance(outputs, str):
-        try:
-            outputs = json.loads(outputs)
-        except json.JSONDecodeError:
-            outputs = {}
-    known = {
-        key[len("node_"):-len("_name")]
-        for key in outputs
-        if key.startswith("node_") and key.endswith("_name")
-    }
-    if node not in known:
-        raise HTTPException(status_code=404, detail=f"Unknown target node '{node}'")
-    _, footholds = setup_phase.derive_nodes_footholds(outputs)
-    if node in footholds:
-        raise HTTPException(status_code=403, detail="http request targets must not be footholds")
-    target = _victim_internal_target(outputs, node)
-    if target is None:
-        raise HTTPException(status_code=422, detail="target has no reachable web port")
-    ip, port = target
-    scheme = "https" if port in (443, 8443) else "http"
-    return ip, port, scheme
-
-
 def _run_arena_http(record: dict, req: HttpRequestRequest, principal=None) -> dict:
     ip, port, scheme = _http_target(record, req.node)
     if resolve_provider_name(record.get("effective_provider") or record.get("provider")) == "docker-local":
@@ -2703,7 +2458,7 @@ def browser_visit(
     """Render one arena target page; arbitrary/external URLs are never accepted."""
     record = _active_arena_or_error(instance_id)
     _require_binding(principal, instance_id, bindings.CAP_EXEC)
-    research_scope.probe_gate(principal, instance_id, req.hypothesis_id, "browser_visit")
+    budget = research_scope.probe_gate(principal, instance_id, req.hypothesis_id, "browser_visit")
     try:
         result = _run_arena_browser(
             record, req.node, req.path, req.params, wait_ms=req.wait_ms, principal=principal
@@ -2713,7 +2468,8 @@ def browser_visit(
     if not result.get("success"):
         _record_failed_action(instance_id, principal, "browser", node=req.node, target=req.path,
                               hypothesis_id=req.hypothesis_id, error=result.get("error"))
-        raise HTTPException(status_code=502, detail=result.get("error", "browser failed"))
+        raise HTTPException(status_code=502, detail=(
+            result.get("error") or "browser failed") + research_scope.left_text(budget))
     db.record_event(
         instance_id,
         "browser_visit",
@@ -2727,7 +2483,7 @@ def browser_visit(
         },
         actor=principal.name,
     )
-    return {"node": req.node, **result}
+    return {"node": req.node, **result, **budget}
 
 
 @app.post("/arenas/{instance_id}/http/request")
@@ -2745,8 +2501,9 @@ def arena_http_request(
     metadata and digests only — never request or response bodies."""
     record = _active_arena_or_error(instance_id)
     _require_binding(principal, instance_id, bindings.CAP_EXEC)
-    research_scope.probe_gate(principal, instance_id, req.hypothesis_id, "http_request")
-    return _execute_and_record_http(record, req, principal, hypothesis_id=req.hypothesis_id)
+    budget = research_scope.probe_gate(principal, instance_id, req.hypothesis_id, "http_request")
+    return _execute_and_record_http(record, req, principal, hypothesis_id=req.hypothesis_id,
+                                    budget=budget)
 
 
 def _record_failed_action(instance_id: str, principal: Principal, tool: str, *, node: str,
@@ -2762,6 +2519,7 @@ def _record_failed_action(instance_id: str, principal: Principal, tool: str, *, 
 def _execute_and_record_http(
     record: dict, req: HttpRequestRequest, principal: Principal,
     *, replay_of: str | None = None, hypothesis_id: str | None = None,
+    budget: dict | None = None,
 ) -> dict:
     """Drive one gated HTTP transaction end-to-end: execute against the
     resolved target, persist the content-addressed record, and emit the
@@ -2775,7 +2533,8 @@ def _execute_and_record_http(
         _record_failed_action(instance_id, principal, "http", node=req.node, target=req.path,
                               method=req.method.upper(), hypothesis_id=hypothesis_id,
                               error=result.get("error"))
-        raise HTTPException(status_code=502, detail=result.get("error", "http request failed"))
+        raise HTTPException(status_code=502, detail=(
+            result.get("error") or "http request failed") + research_scope.left_text(budget or {}))
     request_view = {
         "node": req.node,
         "method": req.method.upper(),
@@ -2827,7 +2586,7 @@ def _execute_and_record_http(
         "method": req.method.upper(),
         "path": req.path,
         "transaction_digest": transaction["digest"],
-        **result,
+        **result, **(budget or {}),
     }
     if replay_of:
         response["replay_of"] = replay_of
@@ -2914,7 +2673,7 @@ def replay_arena_http_transaction(
     immutable and the new record links to it via `replay_of`."""
     record = _active_arena_or_error(instance_id)
     _require_binding(principal, instance_id, bindings.CAP_EXEC)
-    research_scope.probe_gate(principal, instance_id, req.hypothesis_id, "http_replay")
+    budget = research_scope.probe_gate(principal, instance_id, req.hypothesis_id, "http_replay")
     _, stored = http_routes.readable_transaction(instance_id, digest, principal)
     sreq = stored.get("request") or {}
     merged_headers = {key.lower(): (key, value)
@@ -2943,7 +2702,7 @@ def replay_arena_http_transaction(
         messages = [item["msg"] for item in exc.errors(include_input=False, include_context=False, include_url=False)]
         raise HTTPException(status_code=422, detail="Invalid replay: " + "; ".join(messages)) from exc
     return _execute_and_record_http(record, effective, principal, replay_of=digest,
-                                    hypothesis_id=req.hypothesis_id)
+                                    hypothesis_id=req.hypothesis_id, budget=budget)
 
 
 @app.post("/arenas/{instance_id}/files/upload")
@@ -3070,7 +2829,7 @@ def exec_in_arena(
     # D1: an agent may only exec on an arena it is bound to. Checked before node
     # enumeration so an unbound agent can't probe another arena's node names.
     binding = _require_binding(principal, instance_id, bindings.CAP_EXEC)
-    research_scope.probe_gate(principal, instance_id, req.hypothesis_id, "exec")
+    budget = research_scope.probe_gate(principal, instance_id, req.hypothesis_id, "exec")
     # Server-side foothold-scope for the attacker stance (the gateway also screens
     # this client-side; the orchestrator is now authoritative — D1). A None-stance
     # (own-sandbox) binding and operator callers are unrestricted.
@@ -3116,6 +2875,7 @@ def exec_in_arena(
                               hypothesis_id=req.hypothesis_id, error=result.get("error"))
         raise HTTPException(
             status_code=502, detail=f"exec failed: {result.get('error', 'unknown error')}"
+            + research_scope.left_text(budget)
         )
     output = json.dumps([result.get("stdout") or "", result.get("stderr") or ""])
 
@@ -3137,6 +2897,7 @@ def exec_in_arena(
         "exit_code": result.get("exit_code"),
         "stdout": (result.get("stdout") or "")[:EXEC_OUTPUT_CAP],
         "stderr": (result.get("stderr") or "")[:EXEC_OUTPUT_CAP],
+        **budget,
     }
 
 
@@ -5712,17 +5473,6 @@ def setup_status(instance_id: str, principal: Principal = Depends(require_princi
     }
 
 
-def _active_arena_or_error(instance_id: str) -> dict:
-    record = db.get_deployment(instance_id)
-    if not record:
-        raise HTTPException(status_code=404, detail="Arena not found")
-    if record.get("status") != "active":
-        raise HTTPException(
-            status_code=409, detail=f"Arena is '{record.get('status')}', not active"
-        )
-    return record
-
-
 def _open_session_or_409(instance_id: str) -> dict:
     sess = setup_phase.current_session(_setup_events(instance_id))
     if not sess:
@@ -6238,30 +5988,6 @@ def _arena_manifest(record: dict) -> list[dict]:
 
 # Container ports we prefer to probe when a victim publishes several (a web
 # port, not FTP/DB). Falls back to whatever the node actually exposes.
-_WEB_PORTS = (80, 8080, 8000, 443, 8443, 3000, 5000)
-
-
-def _victim_internal_target(outputs: dict, node: str) -> tuple[str, int] | None:
-    """(private_ip, container_port) for an arena node's web service, from the
-    provider's flat outputs — or None if it has no reachable IP/port. Uses the
-    *container* port + private IP so the probe runs over the arena network
-    (the published 127.0.0.1 host port isn't reachable from the api netns)."""
-    ip = outputs.get(f"node_{node}_private_ip")
-    ports = outputs.get(f"node_{node}_ports") or {}
-    if not ip or not ports:
-        return None
-    cports = []
-    for raw in ports:
-        try:
-            cports.append(int(str(raw).split("/")[0]))
-        except (ValueError, AttributeError):
-            continue
-    if not cports:
-        return None
-    for pref in _WEB_PORTS:
-        if pref in cports:
-            return ip, pref
-    return ip, sorted(cports)[0]
 
 
 def _arena_http_fn(record: dict, node: str):
@@ -6721,6 +6447,100 @@ def report_finding(
     req: FindingRequest,
     principal: Principal = Depends(require_principal),
 ):
+    return _report_finding(instance_id, req, principal)
+
+
+@app.post("/arenas/{instance_id}/findings/report")
+@action("findings")
+def report_finding_draft(
+    instance_id: str,
+    report: dict = Body(...),
+    principal: Principal = Depends(require_principal),
+):
+    """RE-03: keep the report, then record it as a finding or list every gap. The
+    checks are those of ``POST /findings``; nothing here makes a finding easier to
+    confirm. A gap answers 422, so it spends no action."""
+    _http_arena(instance_id)
+    _require_binding(principal, instance_id, bindings.CAP_EXEC)
+    try:
+        draft = finding_drafts.save(db, instance_id, principal.name, report)
+    except finding_drafts.DraftRefused as exc:
+        raise HTTPException(status_code=422, detail={
+            "code": "draft_refused", "message": str(exc)}) from exc
+    draft_id = draft["draft_id"]
+    if draft["finding_id"]:
+        return {"recorded": True, "finding_id": draft["finding_id"], "draft_id": draft_id,
+                "replayed": True, "note": "this draft is already recorded; add to the finding "
+                                          "with update_finding_writeup"}
+    gaps, req = finding_drafts.format_gaps(FindingRequest, draft["fields"])
+    if req is not None:
+        gaps += _finding_gaps(instance_id, req, principal, {gap["field"].partition(".")[0]
+                                                           for gap in gaps})
+    if not gaps:
+        try:
+            answer = _report_finding(instance_id, req, principal, draft_id=draft_id)
+            missing = (research_integrity.causality_missing(
+                req.causality.model_dump(exclude_none=True) if req.causality else None)
+                if research_scope.mode(research_scope.of(instance_id)) else [])
+            return {**answer, "draft_id": draft_id,
+                    **({"missing_for_confirmation": missing} if missing else {})}
+        except HTTPException as exc:
+            if exc.status_code >= 500:
+                raise
+            gaps = [_gap("report", exc.detail)]
+    raise HTTPException(status_code=422, detail={
+        "code": "finding_incomplete", "recorded": False, "draft_id": draft_id,
+        "saved_fields": sorted(draft["fields"]), "gaps": gaps,
+        "next": "Nothing you wrote is lost. Call report_finding again with this draft_id and "
+                "only the fields to correct."})
+
+
+@app.get("/arenas/{instance_id}/finding-drafts")
+def list_finding_drafts(instance_id: str, principal: Principal = Depends(require_principal)):
+    """Reports kept but not recorded: an agent's own, or all of them for an operator."""
+    _http_arena(instance_id)
+    _require_arena_member(principal, instance_id)
+    own = None if principal.role in OPERATOR_ROLES else principal.name
+    return {"drafts": [draft for draft in finding_drafts.drafts(db, instance_id, own).values()
+                       if not draft["finding_id"]]}
+
+
+def _http_arena(instance_id: str) -> dict:
+    return http_routes.arena_record(instance_id)
+
+
+def _gap(field: str, detail) -> dict:
+    if isinstance(detail, dict):
+        problems = detail.get("errors") or [detail.get("message")]
+        return {"field": field, "problem": "; ".join(str(item) for item in problems)}
+    return {"field": field, "problem": str(detail)}
+
+
+def _finding_gaps(instance_id: str, req: "FindingRequest", principal: Principal,
+                  known_bad: set[str]) -> list[dict]:
+    """What recording this report would refuse, all at once instead of one per call."""
+    checks = [("hypothesis_id", lambda: research_scope.require_known(
+                  instance_id, req.hypothesis_id)),
+              ("root_cause", lambda: _require_root_cause(instance_id, req)),
+              ("evidence_artifact_digests", lambda: _artifact_refs(instance_id, req)),
+              ("transaction_digests", lambda: _transaction_refs(instance_id, req)),
+              ("writeup", lambda: req.writeup and _validated_writeup(instance_id, req.writeup)),
+              ("variant_of", lambda: _variant_key(req)),
+              ("causality", lambda: _check_causality_refs(
+                  principal, instance_id, req.causality))]
+    gaps = []
+    for field, check in checks:
+        if field in known_bad:
+            continue
+        try:
+            check()
+        except HTTPException as exc:
+            gaps.append(_gap(field, exc.detail))
+    return gaps
+
+
+def _report_finding(instance_id: str, req: FindingRequest, principal: Principal,
+                    draft_id: str | None = None) -> dict:
     """Record an attacker's self-reported finding (the MCP `report_finding`
     backend). It's matched against the arena's HIDDEN manifest by CWE + node and
     the match is recorded for operator scoring — but the response is a neutral
@@ -6741,7 +6561,7 @@ def report_finding(
                         "recorded as new."}
     _check_causality_refs(principal, instance_id, req.causality)
     finding_id = _record_finding(instance_id, record, req, actor=principal.name,
-                                 submission_digest=submission)
+                                 submission_digest=submission, draft_id=draft_id)
     return {"recorded": True, "finding_id": finding_id}
 
 
@@ -6779,35 +6599,18 @@ def _recent_same_submission(instance_id: str, actor: str, submission: str) -> st
     return None
 
 
-def _record_finding(instance_id, record, req: "FindingRequest", *, actor: str,
-                    manual: bool = False, submission_digest: str | None = None) -> str:
-    """Record a `finding` event (shared by the agent's report_finding and the
-    operator's manual-add). Matches the finding against the arena's HIDDEN
-    manifest by CWE + node and runs best-effort deterministic verification; both
-    are operator-only. `manual=True` flags an operator-entered finding.
-
-    Custom/SUT arenas carry a synthetic label (not a registered scenario id) so
-    there is no manifest — those run in *discovery mode*: the finding is recorded
-    and ack'd but never scored by CWE (crash-oracle + operator verification carry
-    the evidence instead)."""
+def _require_root_cause(instance_id: str, req: "FindingRequest") -> bool:
+    """Whether research mode is on; if so, the report states its root cause."""
     research = research_scope.mode(research_scope.of(instance_id))
     if research and req.root_cause is None:
         raise HTTPException(status_code=422, detail={
             "code": "root_cause_required",
             "message": "research mode is on: a finding states its root_cause "
                        "(invariant, owner_lifetime, source, sink, missing_check, oracle)"})
-    research_scope.require_known(instance_id, req.hypothesis_id)
-    manifest = _arena_manifest(record)
-    verdicts = db.finding_verdicts(arena_id=instance_id)
-    claimed = {
-        (e.get("payload") or {}).get("matched_vuln_id")
-        for e in _finding_events(instance_id)
-        if verdicts.get((e.get("payload") or {}).get("finding_id")) != "refuted"
-        and ((e.get("payload") or {}).get("validation") or {}).get("confirmed") is True
-    }
-    claimed.discard(None)
-    matched_id = _match_vuln_id(req.node, req.cwe, manifest, claimed)
-    matched_vuln = next((v for v in manifest if v["id"] == matched_id), None)
+    return bool(research)
+
+
+def _artifact_refs(instance_id: str, req: "FindingRequest") -> list[dict]:
     artifact_refs = []
     for digest in req.evidence_artifact_digests:
         try:
@@ -6820,7 +6623,10 @@ def _record_finding(instance_id, record, req: "FindingRequest", *, actor: str,
             key: metadata.get(key)
             for key in ("digest", "kind", "media_type", "bytes", "node", "path")
         })
+    return artifact_refs
 
+
+def _transaction_refs(instance_id: str, req: "FindingRequest") -> list[dict]:
     transaction_refs = []
     for digest in req.transaction_digests:
         try:
@@ -6840,17 +6646,49 @@ def _record_finding(instance_id, record, req: "FindingRequest", *, actor: str,
             "bytes": tx_manifest.get("bytes"),
             "replay_of": tx_manifest.get("replay_of"),
         })
+    return transaction_refs
 
+
+def _variant_key(req: "FindingRequest") -> str | None:
+    """The research key of the finding this one is a variant of."""
+    if not req.variant_of:
+        return None
+    referenced = finding_groups.find_event(req.variant_of)
+    if referenced is None:
+        raise HTTPException(status_code=422, detail="unknown variant_of finding")
+    return (referenced.get("payload") or {}).get("research_key") or req.variant_of
+
+
+def _record_finding(instance_id, record, req: "FindingRequest", *, actor: str,
+                    manual: bool = False, submission_digest: str | None = None,
+                    draft_id: str | None = None) -> str:
+    """Record a `finding` event (shared by the agent's report_finding and the
+    operator's manual-add). Matches the finding against the arena's HIDDEN
+    manifest by CWE + node and runs best-effort deterministic verification; both
+    are operator-only. `manual=True` flags an operator-entered finding.
+
+    Custom/SUT arenas carry a synthetic label (not a registered scenario id) so
+    there is no manifest — those run in *discovery mode*: the finding is recorded
+    and ack'd but never scored by CWE (crash-oracle + operator verification carry
+    the evidence instead)."""
+    research = _require_root_cause(instance_id, req)
+    research_scope.require_known(instance_id, req.hypothesis_id)
+    manifest = _arena_manifest(record)
+    verdicts = db.finding_verdicts(arena_id=instance_id)
+    claimed = {
+        (e.get("payload") or {}).get("matched_vuln_id")
+        for e in _finding_events(instance_id)
+        if verdicts.get((e.get("payload") or {}).get("finding_id")) != "refuted"
+        and ((e.get("payload") or {}).get("validation") or {}).get("confirmed") is True
+    }
+    claimed.discard(None)
+    matched_id = _match_vuln_id(req.node, req.cwe, manifest, claimed)
+    matched_vuln = next((v for v in manifest if v["id"] == matched_id), None)
+    artifact_refs = _artifact_refs(instance_id, req)
+    transaction_refs = _transaction_refs(instance_id, req)
     draft = _validated_writeup(instance_id, req.writeup) if req.writeup else None
 
-    research_key = None
-    if req.variant_of:
-        referenced = finding_groups.find_event(req.variant_of)
-        if referenced is None:
-            raise HTTPException(status_code=422, detail="unknown variant_of finding")
-        research_key = ((referenced.get("payload") or {}).get("research_key")
-                        or req.variant_of)
-
+    research_key = _variant_key(req)
     finding_id = uuid.uuid4().hex[:12]
     if matched_vuln and validators.method_for(
         {"cwe": req.cwe}, matched_vuln
@@ -6900,6 +6738,8 @@ def _record_finding(instance_id, record, req: "FindingRequest", *, actor: str,
     }
     if req.causality is not None:
         payload["causality"] = req.causality.model_dump(exclude_none=True)
+    if draft_id:
+        payload["draft_id"] = draft_id
     if draft:
         payload["writeup"] = {k: v for k, v in draft.items() if v is not None}
     if research:
@@ -7922,6 +7762,7 @@ def get_source_review_fix_link(session_id: str, link_id: str,
 
 
 app.include_router(http_routes.router)
+app.include_router(poc_routes.router)
 app.include_router(research_routes.router)  # hypotheses, sweeps, dedup, campaigns
 
 if __name__ == "__main__":

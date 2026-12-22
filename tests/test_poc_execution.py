@@ -198,6 +198,7 @@ def test_api_submission_is_bound_target_scoped_idempotent_and_body_free(monkeypa
     from fastapi.testclient import TestClient
     import api
     import auth
+    import poc_routes
 
     db = Database()
     arena = _active_docker_arena(db, "poc-api-arena")
@@ -209,7 +210,7 @@ def test_api_submission_is_bound_target_scoped_idempotent_and_body_free(monkeypa
     })
     client = TestClient(api.app, headers={"X-API-Key": key})
     queued = []
-    monkeypatch.setattr(api.run_poc_job, "delay", lambda job_id: queued.append(job_id))
+    monkeypatch.setattr(poc_routes.run_poc_job, "delay", lambda job_id: queued.append(job_id))
 
     body = {
         "source": "print('submission-secret')\n", "target_node": "web",

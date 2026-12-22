@@ -879,61 +879,22 @@ def replay_http_transaction(
     return result
 
 
-def report_finding(
-    ctx: GatewayContext,
-    arena_id: str,
-    title: str,
-    cwe: str | None = None,
-    node: str | None = None,
-    evidence: str | None = None,
-    path: str | None = None,
-    param: str | None = None,
-    payload: str | None = None,
-    oast_token: str | None = None,
-    poc: str | None = None,
-    evidence_artifact_digests: list[str] | None = None,
-    transaction_digests: list[str] | None = None,
-    variant_of: str | None = None,
-    root_cause: dict | None = None,
-    causality: dict | None = None,
-    severity: str | None = None,
-    writeup: dict | None = None,
-    hypothesis_id: str | None = None,
-) -> dict:
-    """Report a discovered vulnerability. The engagement goal is to DISCOVER the
-    arena's known weaknesses; this records your finding for scoring. Pass the
-    `cwe` (e.g. 'CWE-89') and `node` so it can be credited.
-
-    Supply the optional verification inputs so the finding can be PROVEN, not just
-    claimed: `path` (a request path on the target), `param` + `payload` (the field
-    and value that trigger it — e.g. an XSS/SQLi vector), and/or `oast_token` (an
-    out-of-band callback token). Always include a `poc`: a short, reproducible
-    proof a human can run to verify it — a `curl`/HTTP request, a shell command,
-    or numbered steps (include the observed result). Bind stored HTTP traffic as
-    evidence with `transaction_digests` (digests from http_request /
-    replay_http_transaction). Optionally rate `severity` (critical, high, medium,
-    low or info): it is shown to the operator as your assessment and never affects
-    scoring. The acknowledgement stays deliberately neutral — it won't tell you
-    whether you were right, or whether verification passed."""
+def report_finding(ctx: GatewayContext, arena_id: str, report: dict) -> dict:
+    """Report a discovered vulnerability. The text is kept before it is checked: an
+    incomplete report comes back with a ``draft_id`` and its gaps. The acknowledgement
+    stays deliberately neutral: it does not say whether the finding was right, or
+    whether verification passed."""
     _guard(ctx, "report_finding")
-    trace_args = {"title": title[:256], "cwe": cwe, "node": node, "severity": severity,
-                  "writeup_sections": sorted(writeup)[:20] if isinstance(writeup, dict) else None}
+    report = {key: value for key, value in report.items() if value is not None}
+    trace_args = {**{key: str(report[key])[:256] for key in ("title", "cwe", "node", "severity")
+                     if key in report}, "fields": sorted(report)[:40]}
     try:
-        res = ctx.client.report_finding(
-            ctx.session.api_key, arena_id, title, cwe=cwe, node=node, evidence=evidence,
-            path=path, param=param, payload=payload, oast_token=oast_token, poc=poc,
-            evidence_artifact_digests=evidence_artifact_digests,
-            transaction_digests=transaction_digests, variant_of=variant_of,
-            **({"root_cause": root_cause} if root_cause else {}),
-            **({"causality": causality} if causality else {}),
-            **({"severity": severity} if severity else {}),
-            **({"writeup": writeup} if writeup else {}),
-            **_hyp(hypothesis_id),
-        )
+        res = ctx.client.report_finding(ctx.session.api_key, arena_id, report)
     except Exception:
         _trace(ctx, "report_finding", trace_args, ok=False, arena_id=arena_id)
         raise
-    _trace(ctx, "report_finding", trace_args, ok=True, arena_id=arena_id)
+    _trace(ctx, "report_finding", {**trace_args, "recorded": (res or {}).get("recorded")},
+           ok=True, arena_id=arena_id)
     return res
 
 
@@ -994,6 +955,7 @@ def submit_poc(
     transfer_files: list[str] | None = None, timeout_seconds: int = 30,
     memory_mb: int = 128, cpu_millis: int = 500, pids: int = 32,
     idempotency_key: str | None = None, hypothesis_id: str | None = None,
+    wait_seconds: int = 0,
 ) -> dict:
     """Submit Python to the worker-owned networkless runner.
 
@@ -1012,7 +974,7 @@ def submit_poc(
             ctx.session.api_key, arena_id, source, target_node=target_node,
             transfer_files=transfer_files, timeout_seconds=timeout_seconds,
             memory_mb=memory_mb, cpu_millis=cpu_millis, pids=pids,
-            idempotency_key=key, **_hyp(hypothesis_id),
+            idempotency_key=key, wait_seconds=wait_seconds, **_hyp(hypothesis_id),
         )
     except Exception:
         _trace(ctx, "submit_poc", meta, ok=False, arena_id=arena_id)
@@ -1034,9 +996,9 @@ def poc_status(ctx: GatewayContext, arena_id: str, job_id: str) -> dict:
     return {"job": job}
 
 
-def poc_result(ctx: GatewayContext, arena_id: str, job_id: str) -> dict:
+def poc_result(ctx: GatewayContext, arena_id: str, job_id: str, wait_seconds: int = 0) -> dict:
     _guard(ctx, "poc_result")
-    result = ctx.client.poc_job(ctx.session.api_key, arena_id, job_id)
+    result = ctx.client.poc_job(ctx.session.api_key, arena_id, job_id, wait_seconds)
     job = (result or {}).get("job") or {}
     _trace(ctx, "poc_result", {
         "job_id": job_id, "state": job.get("state"),

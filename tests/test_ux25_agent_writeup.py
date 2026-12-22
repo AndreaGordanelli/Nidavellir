@@ -183,7 +183,7 @@ def test_gateway_forwards_the_writeup_and_the_new_tools():
             sent.append((method, path, json))
             return {}
 
-    Fake().report_finding("k", "a1", "t", writeup={"impact": "x"})
+    Fake().report_finding("k", "a1", {"title": "t", "writeup": {"impact": "x"}})
     Fake().update_finding_writeup("k", "a1", "f1", {"impact": "y"})
     Fake().get_finding_writeup("k", "a1", "f1")
     assert sent[0][2]["writeup"] == {"impact": "x"}

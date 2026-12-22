@@ -18,6 +18,7 @@ import typing
 
 from mcp.server.fastmcp import FastMCP
 from mcp.server.fastmcp.utilities.func_metadata import FuncMetadata
+from pydantic import WithJsonSchema
 
 from gateway import spans as gateway_spans
 from gateway import tools
@@ -81,12 +82,41 @@ class _StringPreservingMetadata(FuncMetadata):
 
     def pre_parse_json(self, data: dict) -> dict:
         verbatim = {name for name, field in self.arg_model.model_fields.items()
-                    if _is_optional_str(field.annotation)}
+                    if _is_optional_str(field.annotation) or _declared_text(field)}
+        if "other_fields" in self.arg_model.model_fields:
+            unknown = {k: v for k, v in data.items() if k not in self.arg_model.model_fields}
+            if unknown:
+                data = {**{k: v for k, v in data.items() if k not in unknown},
+                        "other_fields": unknown}
         verbatim |= {field.alias for name, field in self.arg_model.model_fields.items()
                      if field.alias and name in verbatim}
         kept = {k: v for k, v in data.items() if k in verbatim and isinstance(v, str)}
         parsed = super().pre_parse_json({k: v for k, v in data.items() if k not in kept})
         return {k: kept[k] if k in kept else parsed[k] for k in data}
+
+
+def _as(kind: str, description: str):
+    """An argument that accepts anything and says what it wants. Report text must reach
+    the orchestrator, which keeps it, even when it has the wrong shape."""
+    schema = {"type": kind} if kind != "array" else {"type": "array", "items": {"type": "string"}}
+    return typing.Annotated[typing.Any, WithJsonSchema({**schema, "description": description})]
+
+
+def _text(description: str):
+    return _as("string", description)
+
+
+def _list(description: str):
+    return _as("array", description)
+
+
+def _object(description: str):
+    return _as("object", description)
+
+
+def _declared_text(field) -> bool:
+    return any(isinstance(item, WithJsonSchema) and item.json_schema.get("type") == "string"
+               for item in field.metadata)
 
 
 def _keep_string_arguments(mcp: FastMCP) -> None:
@@ -303,13 +333,18 @@ def build_server(cfg: GatewayConfig | None = None, context: GatewayContext | Non
             transfer_files: list[str] | None = None, timeout_seconds: int = 30,
             memory_mb: int = 128, cpu_millis: int = 500, pids: int = 32,
             idempotency_key: str | None = None, hypothesis_id: str | None = None,
+            wait_seconds: int = 30,
         ) -> dict:
             """Run Python in a disposable networkless helper. For target HTTP,
-            import nidavellir and call nidavellir.request(relative_path)."""
+            import nidavellir and call nidavellir.request(relative_path).
+            Waits up to `wait_seconds` (0-45) and then returns the result, or the job
+            id if it is still running: read that once with poc_result. Limits: source
+            64 KiB, 8 transfer_files, timeout_seconds 1-120, memory_mb 32-256,
+            cpu_millis 100-1000, pids 8-128, idempotency_key 8-128 characters."""
             return tools.submit_poc(
                 ctx(), arena_id, source, target_node, transfer_files,
                 timeout_seconds, memory_mb, cpu_millis, pids, idempotency_key,
-                hypothesis_id=hypothesis_id,
+                hypothesis_id=hypothesis_id, wait_seconds=wait_seconds,
             )
 
         @mcp.tool()
@@ -318,9 +353,10 @@ def build_server(cfg: GatewayConfig | None = None, context: GatewayContext | Non
             return tools.poc_status(ctx(), arena_id, job_id)
 
         @mcp.tool()
-        def poc_result(arena_id: str, job_id: str) -> dict:
-            """Read bounded stdout/stderr, digests and artifacts for a terminal PoC."""
-            return tools.poc_result(ctx(), arena_id, job_id)
+        def poc_result(arena_id: str, job_id: str, wait_seconds: int = 45) -> dict:
+            """Read bounded stdout/stderr, digests and artifacts of a PoC. Waits up to
+            `wait_seconds` (0-45) for it to finish, so one call is usually enough."""
+            return tools.poc_result(ctx(), arena_id, job_id, wait_seconds)
 
         @mcp.tool()
         def cancel_poc(arena_id: str, job_id: str) -> dict:
@@ -433,48 +469,57 @@ def build_server(cfg: GatewayConfig | None = None, context: GatewayContext | Non
             )
 
         @mcp.tool()
-        def report_finding(arena_id: str, title: str, cwe: str | None = None,
-                           node: str | None = None, evidence: str | None = None,
-                           path: str | None = None, param: str | None = None,
-                           payload: str | None = None, oast_token: str | None = None,
-                           poc: str | None = None,
-                           evidence_artifact_digests: list[str] | None = None,
-                           transaction_digests: list[str] | None = None,
-                           variant_of: str | None = None,
-                           root_cause: dict | None = None,
-                           causality: dict | None = None,
-                           severity: str | None = None,
-                           writeup: dict | None = None,
-                           hypothesis_id: str | None = None) -> dict:
-            """Report a discovered vulnerability (the engagement goal). Include the
-            `cwe` (e.g. 'CWE-89') and `node` so it can be scored. To have the finding
-            PROVEN (not just claimed), also pass the verification inputs: `path` +
-            `param` + `payload` for a reflected-XSS / SQLi vector, or `oast_token`
-            for an out-of-band callback. Always include a `poc` — a short,
-            reproducible proof a human can run to verify it (a curl/HTTP request, a
-            shell command, or numbered steps, with the observed result). When this
-            run confirms the same issue on another build, pass `variant_of` with
-            the reference finding id so the operator can compare the two.
-            In a research-mode arena `root_cause` is required: {invariant,
-            owner_lifetime, source, sink, missing_check, oracle}; call
-            dedup_lookup with it first. To be confirmable there, `causality`
-            must carry trace, fixed_build_control {kind: fixed_build|guard_toggle,
-            build} and toggle {control}, each with a summary and the
-            evidence_digest (+ arena_id when it lives in another arena).
-            Pass `hypothesis_id`, the hypothesis this finding answers.
-            Optionally rate `severity`: critical, high, medium, low or info (your
-            assessment, shown to the operator; it never affects scoring).
-            Pass `writeup`, the structured report (see update_finding_writeup
-            for its sections and rules); complete it there afterwards."""
-            return tools.report_finding(
-                ctx(), arena_id=arena_id, title=title, cwe=cwe, node=node,
-                evidence=evidence, path=path, param=param, payload=payload,
-                oast_token=oast_token, poc=poc,
-                evidence_artifact_digests=evidence_artifact_digests,
-                transaction_digests=transaction_digests, variant_of=variant_of,
-                root_cause=root_cause, causality=causality, severity=severity,
-                writeup=writeup, hypothesis_id=hypothesis_id,
-            )
+        def report_finding(
+            arena_id: str,
+            title: _text("1-256 characters") = None,
+            cwe: _text("e.g. 'CWE-89'; at most 32 characters") = None,
+            node: _text("the target node; at most 64 characters") = None,
+            severity: _text("critical, high, medium, low or info. Your assessment, shown to "
+                            "the operator; it never affects scoring") = None,
+            hypothesis_id: _text("the hypothesis this finding answers") = None,
+            evidence: _text("what you observed; at most 4096 characters") = None,
+            poc: _text("a short reproducible proof a human can run: a curl or HTTP request, a "
+                       "shell command or numbered steps, with the observed result; at most "
+                       "8192 characters") = None,
+            path: _text("request path that triggers it; at most 1024 characters") = None,
+            param: _text("the field that triggers it; at most 128 characters") = None,
+            payload: _text("the value that triggers it; at most 2048 characters") = None,
+            oast_token: _text("out-of-band callback token; at most 128 characters") = None,
+            transaction_digests: _list("at most 10 digests of this arena's HTTP requests") = None,
+            evidence_artifact_digests: _list("at most 10 evidence artifact digests") = None,
+            variant_of: _text("a finding id (12 hex digits), when this run confirms that issue "
+                              "on another build") = None,
+            root_cause: _object("required in research mode: {invariant, owner_lifetime, source, "
+                                "sink, missing_check, oracle}, each at most 512 characters; call "
+                                "dedup_lookup with it first") = None,
+            causality: _object(
+                "needed before a research-mode finding can be confirmed: {trace {summary, "
+                "evidence_digest}, fixed_build_control {kind: fixed_build|guard_toggle, build, "
+                "summary, evidence_digest}, toggle {control, summary, evidence_digest}}; add "
+                "arena_id when the evidence lives in another arena") = None,
+            writeup: _object("the structured report; see update_finding_writeup for its "
+                             "sections") = None,
+            draft_id: _text("to complete a report that came back with gaps: pass its draft_id "
+                            "and only the fields to correct") = None,
+            other_fields: _object("leave out; fields with a wrong name are kept here") = None,
+        ) -> dict:
+            """Report a discovered vulnerability (the engagement goal). Your text is saved
+            first, then checked: an answer with `recorded: false` lists every gap and a
+            `draft_id`; call again with that id and only the corrected fields. Include `cwe`
+            and `node` so it can be scored, and a `poc`. To have it PROVEN, not just claimed,
+            also pass `path` + `param` + `payload` (reflected XSS, SQLi) or `oast_token`.
+            The answer never says whether the finding was right."""
+            misnamed = other_fields if isinstance(other_fields, dict) else {}
+            return tools.report_finding(ctx(), arena_id, {
+                **misnamed,
+                "title": title, "cwe": cwe, "node": node, "severity": severity,
+                "hypothesis_id": hypothesis_id, "evidence": evidence, "poc": poc, "path": path,
+                "param": param, "payload": payload, "oast_token": oast_token,
+                "transaction_digests": transaction_digests,
+                "evidence_artifact_digests": evidence_artifact_digests, "variant_of": variant_of,
+                "root_cause": root_cause, "causality": causality, "writeup": writeup,
+                "draft_id": draft_id,
+            })
 
         @mcp.tool(description=(
             "Read the write-up of a finding you reported: its sections, who owns each "
@@ -509,7 +554,8 @@ def build_server(cfg: GatewayConfig | None = None, context: GatewayContext | Non
             surfaces you planned and reviewed. The platform derives the yield from the
             arena's new non-duplicate findings; an optional `yield_count` is kept as your
             reported count and flagged if it disagrees. Two zero-yield sweeps at >= 80% planned coverage shelve the
-            arena; only an operator with a new input reopens it."""
+            arena; only an operator with a new input reopens it. Limits: source 1-32 of
+            a-z 0-9 . _ -; 200 surfaces per list; note 1024 characters."""
             return tools.record_sweep(
                 ctx(), arena_id=arena_id, source=source, yield_count=yield_count,
                 surfaces_planned=surfaces_planned, surfaces_reviewed=surfaces_reviewed,
@@ -526,9 +572,12 @@ def build_server(cfg: GatewayConfig | None = None, context: GatewayContext | Non
             needs every field: id, source (fix-diff|primitive|history|invariant|
             fuzz|paper), provenance, preconditions[], invariant, source_sink
             {source, sink}, expected_observable, negative_control, dedup_key,
-            probe_budget, stop_condition. In a research-mode arena every probe
+            probe_budget, stop_condition. Limits: id 1-64 of A-Z a-z 0-9 . _ : -;
+            dedup_key 256 characters, other texts 1024; 1-20 preconditions;
+            probe_budget 1-500. In a research-mode arena every probe
             (run_command, http_request, replay, browser_visit, submit_poc) must
-            pass an open hypothesis_id and spends one unit of its probe_budget."""
+            pass an open hypothesis_id and spends one unit of its probe_budget; the
+            answer says how many are left."""
             return tools.register_hypothesis(ctx(), arena_id=arena_id, contract=contract)
 
         @mcp.tool()

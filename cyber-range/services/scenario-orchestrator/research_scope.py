@@ -169,17 +169,25 @@ def require_known(arena_id: str, hypothesis_id: str | None) -> None:
                 "message": f"hypothesis {hypothesis_id!r} is not registered here"})
 
 
+def left_text(budget: dict) -> str:
+    """The same budget, for an answer that is only an error message (RE-03)."""
+    spent = budget.get("hypothesis")
+    return "" if not spent else (f" ({spent['probes_left']} of {spent['probe_budget']} probes "
+                                 f"left on {spent['id']})")
+
+
 def probe_gate(principal: Principal, arena_id: str, hypothesis_id: str | None,
-               action: str) -> None:
+               action: str) -> dict:
     """R1: with research mode on, an agent's probe (exec, HTTP request or replay,
     browser visit, PoC job) must cite an open hypothesis with budget left; the probe
-    is charged before it runs. Operators, and scopes with the mode off, are unaffected."""
+    is charged before it runs. Operators, and scopes with the mode off, are unaffected.
+    Returns what the answer should carry: the budget left on the hypothesis (RE-03)."""
     if principal.role in OPERATOR_ROLES:
         require_known(arena_id, hypothesis_id)
-        return
+        return {}
     scope = of(arena_id)
     if not mode(scope):
-        return
+        return {}
     if not hypothesis_id:
         raise HTTPException(status_code=422, detail={
             "code": "hypothesis_required",
@@ -193,6 +201,9 @@ def probe_gate(principal: Principal, arena_id: str, hypothesis_id: str | None,
         db.append_event(session, arena_id, ri.HYPOTHESIS_PROBE,
                         {"hypothesis_id": hypothesis_id, "action": action},
                         actor=principal.name)
+        session.refresh(row)
+        return {"hypothesis": {"id": hypothesis_id, "probe_budget": row.probe_budget,
+                               "probes_left": max(0, row.probe_budget - row.probes_used)}}
 
 
 def ledger_events(scope: Scope, session=None, types=ri.LEDGER_EVENT_TYPES) -> list[dict]:
