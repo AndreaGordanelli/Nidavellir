@@ -661,6 +661,60 @@ export type HypothesisPage = {
   hypotheses: HypothesisView[];
   next_before: number | null;
 };
+/** One action in an arena, as the linked-steps ledger lists it (RE-02). */
+export type ResearchStep = {
+  id: number;
+  tool: "http" | "exec" | "browser" | "poc" | "file";
+  arena_id: string;
+  campaign_id: string | null;
+  actor: string;
+  actor_kind: "agent" | "human";
+  hypothesis_id: string | null;
+  hypothesis_basis: string;
+  hypothesis_note: string | null;
+  node: string | null;
+  method: string | null;
+  target: string | null;
+  result: "ok" | "failed" | "running";
+  status: number | null;
+  response_bytes: number | null;
+  elapsed_ms: number | null;
+  digest: string | null;
+  job_id: string | null;
+  replay_of: string | null;
+  at: string;
+};
+export type DirectionKind =
+  "focus" | "constraint" | "question" | "stop_hypothesis" | "answer";
+export type DirectionState = "sent" | "delivered" | "acknowledged" | "done";
+export type DirectionMessage = {
+  id: number;
+  arena_id: string | null;
+  agent: string | null;
+  author: string;
+  author_kind: "human" | "agent";
+  kind: DirectionKind;
+  text: string;
+  hypothesis_id: string | null;
+  step: ResearchStep | null;
+  reply_to: number | null;
+  state: DirectionState;
+  sent_at: string;
+  closed_by: string | null;
+  closed_at: string | null;
+  receipts: {
+    agent: string;
+    state: DirectionState;
+    reply: string | null;
+    delivered_at: string;
+    updated_at: string;
+  }[];
+};
+export type DirectionThread = {
+  campaign_id: string | null;
+  arena_id: string | null;
+  messages: DirectionMessage[];
+};
 export type CampaignListItem = {
   campaign_id: string;
   name: string;

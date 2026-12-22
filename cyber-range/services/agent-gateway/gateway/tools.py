@@ -950,6 +950,24 @@ def update_finding_writeup(ctx: GatewayContext, arena_id: str, finding_id: str,
     return res
 
 
+def ask_operator(ctx: GatewayContext, arena_id: str, question: str,
+                 hypothesis_id: str | None = None) -> dict:
+    _guard(ctx, "ask_operator")
+    result = ctx.client.ask_operator(ctx.session.api_key, arena_id, question,
+                                     **_hyp(hypothesis_id))
+    _trace(ctx, "ask_operator", {"bytes": len(question)}, ok=True, arena_id=arena_id)
+    return result
+
+
+def answer_operator(ctx: GatewayContext, arena_id: str, message_id: int, state: str,
+                    reply: str | None = None) -> dict:
+    _guard(ctx, "answer_operator")
+    result = ctx.client.answer_operator(ctx.session.api_key, arena_id, message_id, state, reply)
+    _trace(ctx, "answer_operator", {"message_id": message_id, "state": state}, ok=True,
+           arena_id=arena_id)
+    return result
+
+
 def submit_poc(
     ctx: GatewayContext, arena_id: str, source: str, target_node: str | None = None,
     transfer_files: list[str] | None = None, timeout_seconds: int = 30,

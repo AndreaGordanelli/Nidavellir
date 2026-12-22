@@ -1994,6 +1994,39 @@ def console_campaign_hypotheses(campaign_id):
         key: request.args[key] for key in ("status", "before", "limit") if key in request.args})
 
 
+def _directions(path, what):
+    if request.method == "GET":
+        return _review_proxy("GET", path, label="Direction", params={
+            key: request.args[key] for key in ("before", "limit") if key in request.args})
+    body, refused = _campaign_body(what)
+    return refused or _review_proxy("POST", path, label="Direction", payload=body)
+
+
+@app.route("/api/console/research/campaigns/<campaign_id>/directions", methods=["GET", "POST"])
+def console_campaign_directions(campaign_id):
+    """RE-06: messages between the operator and the campaign's agents."""
+    if not _CAMPAIGN_ID.fullmatch(campaign_id):
+        return _review_unknown("campaign")
+    return _directions(f"{_CAMPAIGN_API}/{campaign_id}/directions", "message")
+
+
+@app.route("/api/console/arenas/<instance_id>/directions", methods=["GET", "POST"])
+def console_arena_directions(instance_id):
+    return _directions(f"/arenas/{quote(instance_id, safe='')}/directions", "message")
+
+
+@app.route("/api/console/directions/<int:message_id>/close", methods=["POST"])
+def console_close_direction(message_id):
+    return _review_proxy("POST", f"/directions/{message_id}/close", label="Direction")
+
+
+@app.route("/api/console/arenas/<instance_id>/hypotheses")
+def console_arena_hypotheses(instance_id):
+    return _review_proxy(
+        "GET", f"/arenas/{quote(instance_id, safe='')}/hypotheses", label="Hypotheses",
+        params={key: request.args[key] for key in ("status", "before") if key in request.args})
+
+
 @app.route("/api/console/research/unassigned-arenas")
 def console_unassigned_arenas():
     return _campaign_proxy("GET", "/research/unassigned-arenas")

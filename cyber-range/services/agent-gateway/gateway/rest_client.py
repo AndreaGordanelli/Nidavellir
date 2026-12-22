@@ -382,6 +382,20 @@ class RestClient:
         return self._request("POST", f"/arenas/{arena_id}/findings/report", api_key, json=report,
                              timeout=self.slow_timeout, answer_code="finding_incomplete")
 
+    def deliver_messages(self, api_key: str, arena_id: str, everything: bool = False) -> dict:
+        return self._request("POST", f"/arenas/{arena_id}/directions/deliver"
+                             f"{'?everything=true' if everything else ''}", api_key)
+
+    def ask_operator(self, api_key: str, arena_id: str, question: str,
+                     hypothesis_id: str | None = None) -> dict:
+        return self._request("POST", f"/arenas/{arena_id}/directions/ask", api_key,
+                             json=_with_hypothesis({"text": question}, hypothesis_id))
+
+    def answer_operator(self, api_key: str, arena_id: str, message_id: int, state: str,
+                        reply: str | None = None) -> dict:
+        return self._request("POST", f"/arenas/{arena_id}/directions/{int(message_id)}/receipt",
+                             api_key, json={"state": state, "reply": reply})
+
     def get_finding_writeup(self, api_key: str, arena_id: str, finding_id: str) -> dict:
         return self._request("GET", f"/arenas/{arena_id}/findings/{finding_id}/writeup", api_key)
 

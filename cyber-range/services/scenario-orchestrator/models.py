@@ -442,6 +442,47 @@ class ResearchStep(Base):
     at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
 
 
+class Direction(Base):
+    """One message between the operator and the agents of a campaign or arena (RE-06).
+    ``id`` is the event that recorded it."""
+
+    __tablename__ = "directions"
+    __table_args__ = (
+        Index("ix_directions_campaign", "campaign_id", "state", "id"),
+        Index("ix_directions_arena", "arena_id", "state", "id"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
+    campaign_id: Mapped[str | None] = mapped_column(Text)
+    arena_id: Mapped[str | None] = mapped_column(Text)  # null: every arena of the campaign
+    agent: Mapped[str | None] = mapped_column(Text)  # null: every agent there
+    author: Mapped[str] = mapped_column(Text, nullable=False)
+    author_kind: Mapped[str] = mapped_column(Text, nullable=False)  # human | agent
+    kind: Mapped[str] = mapped_column(Text, nullable=False)
+    text: Mapped[str] = mapped_column(Text, nullable=False)
+    hypothesis_id: Mapped[int | None] = mapped_column(Integer)  # hypotheses.id
+    step_id: Mapped[int | None] = mapped_column(Integer)  # research_steps.id
+    reply_to: Mapped[int | None] = mapped_column(Integer)
+    # The furthest any receiver got: sent | delivered | acknowledged | done.
+    state: Mapped[str] = mapped_column(Text, nullable=False)
+    sent_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    closed_by: Mapped[str | None] = mapped_column(Text)
+    closed_at: Mapped[datetime | None] = mapped_column(DateTime)
+
+
+class DirectionReceipt(Base):
+    """How far one agent got with one message, and what it answered."""
+
+    __tablename__ = "direction_receipts"
+
+    direction_id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    agent: Mapped[str] = mapped_column(Text, primary_key=True)
+    state: Mapped[str] = mapped_column(Text, nullable=False)
+    reply: Mapped[str | None] = mapped_column(Text)
+    delivered_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+
+
 class AgentBinding(Base):
     """The newest grant of one agent on one arena, with its pause and revoke."""
 

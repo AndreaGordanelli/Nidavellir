@@ -20,13 +20,13 @@ from sqlalchemy import delete, select, update
 import bindings
 import research_integrity as ri
 from models import (
-    AgentBinding, Campaign, CampaignArena, Event, Finding, FindingEvidence, Hypothesis,
+    AgentBinding, Campaign, CampaignArena, Direction, DirectionReceipt, Event, Finding, FindingEvidence, Hypothesis,
     ProjectionState, ResearchStep,
 )
 from timeutil import db_now
 
 NAME = "research"
-VERSION = 2  # raise it when a handler changes what it writes
+VERSION = 3  # raise it when a handler changes what it writes
 
 CAMPAIGN_SCOPE = "campaign:"
 CAMPAIGN_EVENT = "research_campaign"
@@ -34,7 +34,11 @@ LINEAGE_EVENT = "campaign_lineage"
 ARENA_EVENT = "campaign_arena"
 VERIFICATION_EVENT = "finding_verification"
 TABLES = (Campaign, CampaignArena, Hypothesis, Finding, AgentBinding, FindingEvidence,
-          ResearchStep)
+          ResearchStep, Direction, DirectionReceipt)
+DIRECTION_EVENT = "direction_sent"
+RECEIPT_EVENT = "direction_receipt"
+CLOSED_EVENT = "direction_closed"
+DIRECTION_STATES = ("sent", "delivered", "acknowledged", "done")
 LINK_EVENT = "research_steps_linked"
 FAILED_EVENT = "action_failed"
 STORED_EVENT = "http_transaction_indexed"
@@ -127,7 +131,7 @@ def _arena(session, event, payload):
         row.key = _free_key(session, campaign.id, row.contract_id, arena_id)
         row.scope = row.campaign_id = campaign.id
         session.flush()
-    for table in (Finding, ResearchStep):
+    for table in (Finding, ResearchStep, Direction):
         session.execute(update(table).where(table.arena_id == arena_id)
                         .values(campaign_id=campaign.id))
 
@@ -321,6 +325,59 @@ def _linked(session, event, payload):
             finding.hypothesis_id = row.id
 
 
+def _direction(session, event, payload):
+    campaign_wide = event.lab_id.startswith(CAMPAIGN_SCOPE)
+    campaign_id = (event.lab_id.removeprefix(CAMPAIGN_SCOPE) if campaign_wide
+                   else campaign_id_of(session, event.lab_id))
+    row = Direction(
+        id=event.id, campaign_id=campaign_id, arena_id=None if campaign_wide else event.lab_id,
+        agent=payload.get("agent"), author=event.actor, author_kind=payload["author_kind"],
+        kind=payload["kind"], text=payload["text"], hypothesis_id=payload.get("hypothesis_row"),
+        step_id=payload.get("step_id"), reply_to=payload.get("reply_to"), state="sent",
+        sent_at=event.ts)
+    if row.kind == "focus":  # there is one current focus; the new one replaces it
+        for old in session.scalars(select(Direction).where(
+                Direction.kind == "focus", Direction.state != "done",
+                Direction.campaign_id.is_not_distinct_from(row.campaign_id),
+                Direction.arena_id.is_not_distinct_from(row.arena_id),
+                Direction.agent.is_not_distinct_from(row.agent))):
+            _close(old, event)
+    asked = session.get(Direction, row.reply_to) if row.reply_to else None
+    if asked is not None:
+        _close(asked, event)
+    session.add(row)
+
+
+def _close(row, event):
+    row.state, row.closed_by, row.closed_at = "done", event.actor, event.ts
+
+
+def _receipt(session, event, payload):
+    for direction_id in payload["ids"]:
+        row = session.get(Direction, direction_id)
+        if row is None:
+            continue
+        receipt = session.get(DirectionReceipt, (direction_id, event.actor))
+        if receipt is None:
+            receipt = DirectionReceipt(direction_id=direction_id, agent=event.actor,
+                                       state="delivered", delivered_at=event.ts)
+            session.add(receipt)
+        order = DIRECTION_STATES.index
+        receipt.state = max(receipt.state, payload["state"], key=order)
+        receipt.reply = payload.get("reply") or receipt.reply
+        receipt.updated_at = event.ts
+        if payload["state"] == "done":
+            _close(row, event)
+        else:
+            row.state = max(row.state, payload["state"], key=order)
+
+
+def _direction_closed(session, event, payload):
+    row = session.get(Direction, payload["id"])
+    if row is not None:
+        _close(row, event)
+
+
 def _granted(session, event, payload):
     name = payload.get("agent_name")
     if not name:
@@ -369,6 +426,9 @@ HANDLERS = {
     "poc_job_finished": _poc_finished,
     FAILED_EVENT: _failed,
     LINK_EVENT: _linked,
+    DIRECTION_EVENT: _direction,
+    RECEIPT_EVENT: _receipt,
+    CLOSED_EVENT: _direction_closed,
     bindings.BINDING_GRANT: _granted,
     bindings.BINDING_REVOKE: _binding_flag(revoked=1, paused=0),
     bindings.BINDING_PAUSE: _binding_flag(paused=1),

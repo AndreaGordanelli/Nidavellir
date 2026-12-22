@@ -1,0 +1,166 @@
+/* RE-06: the direction drawer. */
+.shell-drawer.direction {
+  width: min(480px, 100vw);
+}
+.direction-form {
+  display: grid;
+  gap: var(--s3);
+  padding: var(--s4) var(--s5);
+  border-bottom: 1px solid var(--line);
+}
+.direction-form label {
+  display: grid;
+  gap: var(--s1);
+  color: var(--muted);
+  font-size: var(--t-meta);
+}
+.direction-form select,
+.direction-form textarea {
+  width: 100%;
+  min-width: 0;
+}
+.direction-form textarea {
+  resize: vertical;
+}
+.direction-kinds {
+  display: flex;
+  border: 1px solid var(--line);
+}
+.direction-kinds label {
+  flex: 1 1 auto;
+  display: block;
+  padding: var(--s2);
+  border-right: 1px solid var(--line);
+  color: var(--ink-2);
+  text-align: center;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.direction-kinds label:last-child {
+  border-right: 0;
+}
+.direction-kinds label.on {
+  background: var(--gold-wash);
+  color: var(--ink);
+  font-weight: 600;
+}
+.direction-kinds label:focus-within {
+  outline: 2px solid var(--gold-deep);
+  outline-offset: -2px;
+}
+.direction-kinds input {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+}
+.direction-hint,
+.direction-error {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--t-meta);
+}
+.direction-error {
+  color: var(--bad);
+}
+.direction-row {
+  display: flex;
+  gap: var(--s3);
+}
+.direction-row label {
+  flex: 1;
+  min-width: 0;
+}
+.direction-form .direction-only {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+}
+.direction-about {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s2);
+  margin: 0;
+  padding: var(--s2) var(--s3);
+  border-left: 2px solid var(--gold);
+  background: var(--inset);
+  font-size: var(--t-ui);
+  overflow-wrap: anywhere;
+}
+.direction-send {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s3);
+  color: var(--muted);
+}
+.direction-thread {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.direction-thread li {
+  padding: var(--s4) var(--s5);
+  border-bottom: 1px solid var(--line-soft);
+}
+.direction-thread li.from-agent {
+  background: var(--inset);
+}
+.direction-thread li.closed > p {
+  color: var(--muted);
+}
+.direction-thread header,
+.direction-thread footer {
+  display: flex;
+  align-items: baseline;
+  gap: var(--s3);
+  color: var(--muted);
+  font-size: var(--t-meta);
+}
+.direction-thread header b {
+  color: var(--ink);
+  font-size: var(--t-ui);
+}
+.direction-thread header time {
+  margin-left: auto;
+}
+.direction-thread p {
+  margin: var(--s2) 0;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.direction-thread code {
+  font: 400 var(--t-meta) var(--f-mono);
+}
+.direction-thread blockquote {
+  margin: var(--s2) 0;
+  padding: var(--s2) var(--s3);
+  border-left: 2px solid var(--line-strong);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.direction-thread footer > span:first-child {
+  margin-right: auto;
+}
+.direction-states {
+  display: inline-flex;
+  gap: var(--s2);
+}
+.direction-states .now {
+  color: var(--ink);
+  font-weight: 600;
+}
+.direction-states .next {
+  color: var(--faint);
+}
+.link-button {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--gold-deep);
+  font-size: var(--t-meta);
+  font-weight: 500;
+}
+.link-button:hover {
+  text-decoration: underline;
+}

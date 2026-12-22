@@ -17,20 +17,13 @@ import http_comparisons
 import http_transactions
 import research_steps
 from access import require_binding, require_operator
+from arena_targets import arena_record
 from auth import Principal, require_principal
 from database import Database
 from ratelimit import RATE_LIMIT_EXEC, limiter
 
 router = APIRouter()
 db = Database()
-
-
-def arena_record(instance_id: str) -> dict:
-    """A deployment record in any state: research records outlive their arena."""
-    record = db.get_deployment(instance_id)
-    if not record:
-        raise HTTPException(status_code=404, detail="Arena not found")
-    return record
 
 
 def _utc(value: datetime | None) -> datetime | None:

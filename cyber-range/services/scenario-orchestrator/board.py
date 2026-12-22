@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import os
 
+import directions
 from states import LabStatus
 
 IDLE_MINUTES = int(os.getenv("NIDAVELLIR_BOARD_IDLE_MINUTES", "10"))
@@ -76,6 +77,11 @@ def _inbox(db, names: dict[str, str], trials: list[dict]) -> list[dict]:
             items.append({"key": f"event:{event['id']}", "kind": kind, "text": text,
                           "at": event["ts"], "arena_id": event["lab_id"],
                           "arena_name": names.get(event["lab_id"])})
+    for question in directions.open_questions():
+        items.append({"key": f"direction:{question['id']}", "kind": "agent_question",
+                      "text": f"{question['author']} asks: {question['text'][:160]}",
+                      "at": question["at"], "arena_id": question["arena_id"],
+                      "arena_name": names.get(question["arena_id"])})
     seen = set()
     for span in db.recent_refusals():
         if span["arena_id"] in seen:

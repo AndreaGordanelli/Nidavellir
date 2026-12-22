@@ -40,7 +40,12 @@ type BoardArena = {
 type InboxItem = {
   key: string;
   kind:
-    "arena_failed" | "verdict" | "budget_exhausted" | "stop" | "trial_finished";
+    | "arena_failed"
+    | "verdict"
+    | "budget_exhausted"
+    | "stop"
+    | "trial_finished"
+    | "agent_question";
   text: string;
   at: string | null;
   arena_id: string | null;

@@ -20,11 +20,17 @@ import {
   useBoard,
   type Board,
 } from "../shared/board";
+import {
+  DirectionDrawer,
+  DIRECT_EVENT,
+  openDirection,
+} from "../shared/direction";
+import type { DirectionRequest } from "../shared/direction";
 import { Icon } from "./icons";
 import { NAV, WORKSPACES, arenaIdOf, workspaceOf, type NavItem } from "./nav";
 import "./shell.css";
 
-type Drawer = "agents" | null;
+type Drawer = "agents" | "direct" | null;
 
 function csrfToken() {
   return (
@@ -56,6 +62,16 @@ export function Shell({
   const [railOpen, setRailOpen] = useState(false);
   const [dismissed, setDismissed] = useState<string[]>(readDismissed);
   useEffect(() => onDismissedChange(setDismissed), []);
+  // RE-06: any page can open the drawer with what it is showing already named.
+  const [direct, setDirect] = useState<DirectionRequest>({});
+  useEffect(() => {
+    const open = (event: Event) => {
+      setDirect((event as CustomEvent<DirectionRequest>).detail || {});
+      setDrawer("direct");
+    };
+    window.addEventListener(DIRECT_EVENT, open);
+    return () => window.removeEventListener(DIRECT_EVENT, open);
+  }, []);
   useEffect(() => {
     if (!drawer) return;
     const close = (event: KeyboardEvent) =>
@@ -84,6 +100,7 @@ export function Shell({
   const attention = board
     ? board.inbox.filter((item) => !dismissed.includes(item.key))
     : [];
+  const questions = attention.filter((item) => item.kind === "agent_question");
 
   return (
     <div className={`shell ${railOpen ? "rail-open" : ""}`}>
@@ -144,6 +161,27 @@ export function Shell({
               <kbd>
                 {/Mac|iPhone|iPad/.test(navigator.platform) ? "⌘K" : "Ctrl K"}
               </kbd>
+            </button>
+            <button
+              type="button"
+              className="tbtn"
+              aria-haspopup="dialog"
+              aria-expanded={drawer === "direct"}
+              onClick={() =>
+                drawer === "direct" ? setDrawer(null) : openDirection({})
+              }
+              title="Direct the agents"
+            >
+              <Icon name="flag" />
+              <span className="tbtn-text">Direct</span>
+              {questions.length > 0 && (
+                <span
+                  className="tbtn-count"
+                  title={`${questions.length} questions from agents`}
+                >
+                  {questions.length}
+                </span>
+              )}
             </button>
             <button
               type="button"
@@ -211,11 +249,20 @@ export function Shell({
             onClick={() => setDrawer(null)}
             aria-hidden="true"
           />
-          <AgentsDrawer
-            board={board}
-            now={now}
-            onClose={() => setDrawer(null)}
-          />
+          {drawer === "agents" ? (
+            <AgentsDrawer
+              board={board}
+              now={now}
+              onClose={() => setDrawer(null)}
+            />
+          ) : (
+            <DirectionDrawer
+              board={board}
+              request={direct}
+              now={now}
+              onClose={() => setDrawer(null)}
+            />
+          )}
         </>
       )}
     </div>
@@ -402,6 +449,7 @@ const KIND_LABEL: Record<string, string> = {
   budget_exhausted: "Budget exhausted",
   stop: "Research stopped",
   trial_finished: "Trial finished",
+  agent_question: "An agent asks",
 };
 
 function inboxHref(item: Board["inbox"][number]) {
@@ -491,7 +539,16 @@ function AttentionMenu({
             <ul className="bell-list">
               {items.map((item) => (
                 <li key={item.key} className={`bell-item kind-${item.kind}`}>
-                  <a href={inboxHref(item)}>
+                  <a
+                    href={inboxHref(item)}
+                    onClick={(event) => {
+                      if (item.kind !== "agent_question" || !item.arena_id)
+                        return;
+                      event.preventDefault();
+                      setOpen(false);
+                      openDirection({ arena: item.arena_id });
+                    }}
+                  >
                     <span className="label">
                       {KIND_LABEL[item.kind] || item.kind.replaceAll("_", " ")}
                     </span>

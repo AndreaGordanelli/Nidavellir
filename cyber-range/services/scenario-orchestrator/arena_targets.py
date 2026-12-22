@@ -17,6 +17,14 @@ db = Database()
 _WEB_PORTS = (80, 8080, 8000, 443, 8443, 3000, 5000)
 
 
+def arena_record(instance_id: str) -> dict:
+    """A deployment record in any state: research records outlive their arena."""
+    record = db.get_deployment(instance_id)
+    if not record:
+        raise HTTPException(status_code=404, detail="Arena not found")
+    return record
+
+
 def active_arena(instance_id: str) -> dict:
     record = db.get_deployment(instance_id)
     if not record:

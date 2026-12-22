@@ -31,7 +31,9 @@ class Stance(str, Enum):
 LIFECYCLE_TOOLS = frozenset(
     {"list_scenarios", "deploy_arena", "arena_status", "get_briefing",
      "destroy_arena", "announce_agent", "session_preflight", "budget_status",
-     "runtime_capabilities", "digest"}
+     "runtime_capabilities", "digest",
+     # RE-06: the direction channel. Messages arrive with other tools' results.
+     "ask_operator", "answer_operator"}
 )
 
 # Per-stance execution/recon toolsets, gated by stance.
