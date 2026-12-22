@@ -500,7 +500,7 @@ def build_server(cfg: GatewayConfig | None = None, context: GatewayContext | Non
             writeup: _object("the structured report; see update_finding_writeup for its "
                              "sections") = None,
             draft_id: _text("to complete a report that came back with gaps: pass its draft_id "
-                            "and only the fields to correct") = None,
+                            "and only the fields to correct; \"\" drops a field") = None,
             other_fields: _object("leave out; fields with a wrong name are kept here") = None,
         ) -> dict:
             """Report a discovered vulnerability (the engagement goal). Your text is saved

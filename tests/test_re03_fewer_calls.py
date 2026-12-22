@@ -52,7 +52,7 @@ def test_every_gap_is_listed_at_once_and_the_text_survives(lab):
     fixed = agent.post(f"/arenas/{arena}/findings/report", json={
         "draft_id": answer["draft_id"], "severity": "high", "evidence": long[:4000],
         "transaction_digests": None, "hypothesis_id": None, "writeup": None,
-        "impact_notes": None, "root_cause": ROOT})
+        "impact_notes": "", "root_cause": ROOT})
     assert fixed.status_code == 200, fixed.text
     # Confirmation is as strict as before: what it still needs is named, not waived.
     assert fixed.json()["missing_for_confirmation"] == list(ri.CAUSALITY_PARTS)

@@ -20,6 +20,7 @@ FROZEN_BUDGETED_ROUTES = {
     "/arenas/{instance_id}/files/upload",
     "/arenas/{instance_id}/findings",
     "/arenas/{instance_id}/findings/manual",
+    "/arenas/{instance_id}/findings/report",
     "/arenas/{instance_id}/findings/{finding_id}/verify",
     "/arenas/{instance_id}/http/request",
     "/arenas/{instance_id}/http/transactions/{digest}/replay",

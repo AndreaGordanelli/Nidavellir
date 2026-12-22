@@ -14,6 +14,7 @@ from pydantic import ValidationError
 
 EVENT = "finding_draft"
 MAX_BYTES = 256 * 1024
+_DROPPED = (None, "")
 _PLACEHOLDER = {"title": "untitled"}  # lets the other fields be checked
 
 
@@ -40,7 +41,7 @@ def drafts(db, arena_id: str, actor: str | None = None) -> dict[str, dict]:
 
 
 def save(db, arena_id: str, actor: str, report: dict) -> dict:
-    """Merge ``report`` onto the draft it names (null clears a field) and store it.
+    """Merge ``report`` onto the draft it names (null or "" drops a field) and store it.
     The same text sent again keeps its draft."""
     changes = {key: value for key, value in report.items() if key != "draft_id"}
     mine = drafts(db, arena_id, actor)
@@ -48,7 +49,7 @@ def save(db, arena_id: str, actor: str, report: dict) -> dict:
     if report.get("draft_id") and draft is None:
         raise DraftRefused("no draft of yours has this draft_id; omit it to start a new one")
     if draft is None:
-        fields = {key: value for key, value in changes.items() if value is not None}
+        fields = {key: value for key, value in changes.items() if value not in _DROPPED}
         draft = next((d for d in mine.values()
                       if d["fields"] == fields and not d["finding_id"]), None)
         if draft is not None:
@@ -57,7 +58,7 @@ def save(db, arena_id: str, actor: str, report: dict) -> dict:
     if draft["finding_id"]:
         return draft
     fields = {key: value for key, value in {**draft["fields"], **changes}.items()
-              if value is not None}
+              if value not in _DROPPED}
     size = len(json.dumps(fields, ensure_ascii=False).encode("utf-8", "replace"))
     if size > MAX_BYTES:
         raise DraftRefused(f"the report is {size} bytes; at most {MAX_BYTES} are kept")
@@ -68,8 +69,8 @@ def save(db, arena_id: str, actor: str, report: dict) -> dict:
 
 def format_gaps(model, fields: dict) -> tuple[list[dict], object | None]:
     """Every format problem, and the report without the fields that have one."""
-    gaps = [{"field": name, "problem": "unknown field; its text is kept in the draft. "
-             "Accepted: " + ", ".join(model.model_fields)}
+    gaps = [{"field": name, "problem": "unknown field. Send its text under an accepted name "
+             f"and drop this one with {name}=\"\". Accepted: " + ", ".join(model.model_fields)}
             for name in fields if name not in model.model_fields]
     known = {key: value for key, value in fields.items() if key in model.model_fields}
     try:

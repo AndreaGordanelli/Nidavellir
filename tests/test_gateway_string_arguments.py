@@ -84,7 +84,7 @@ def test_report_finding_poc_and_payload_are_sent_verbatim():
     asyncio.run(mcp.call_tool("report_finding", {
         "arena_id": ARENA, "title": "t", "cwe": "CWE-639", "poc": poc,
         "payload": '{"x":1}', "evidence": "[]"}))
-    payload = _sent_to(http, f"/arenas/{ARENA}/findings")
+    payload = _sent_to(http, f"/arenas/{ARENA}/findings/report")
     assert payload["poc"] == poc
     assert payload["payload"] == '{"x":1}'
     assert payload["evidence"] == "[]"
