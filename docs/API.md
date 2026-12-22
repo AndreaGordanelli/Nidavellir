@@ -1941,6 +1941,27 @@ a commit; the same name again moves it, and `POST .../sources/{name}/unpin` with
 `ref` defaults to the pinned commit. Each lookup is a step with `tool: "code"`. A refused
 lookup answers 422 with the reason; an arena without a campaign answers 409 `no_campaign`.
 
+## Campaign memory (RE-05)
+
+All below `/research/campaigns/{id}` and, for the arena's campaign, `/arenas/{id}`. An agent
+needs a researcher binding on a live arena of the campaign; a pause halts writes only.
+
+- `GET .../resume`: the packet, at most 6144 bytes. `since` replaces the last session.
+- `GET .../context?q=&kind=&state=&stale=&offset=`: entries, hypotheses and findings with any
+  of the words, 20 a page. Without `q`, everything of the kind, newest first.
+- `GET .../context/{ref}`: one record in full. `ref` is `knowledge:<id>`, `hypothesis:<id>`,
+  `finding:<id>`, `message:<id>` or `step:<id>`.
+- `POST .../knowledge` with `{kind, title, text, cites?, steps?, hypothesis_id?, replaces?}`;
+  `kind` is `fact`, `dead_end`, `decision` or `note`. A cite is
+  `{path, start?, end?, symbol?, source?, ref?}`. The same text again answers `created: false`.
+- `POST /research/campaigns/{id}/knowledge/{entry}/review` with `{state, note?}`, `confirmed`
+  or `rejected`. Operators only.
+- `POST /research/campaigns/{id}/knowledge/import` with `{files: [{name, text}], source?, ref?,
+  dry_run?}`: 50 files a request. Operators only; use `scripts/import-notes.py`.
+
+`POST /arenas/{id}/hypotheses` answers 409 `already_refuted` when a hypothesis with the same
+`dedup_key` was refuted or stopped by the operator; `?reopens=<its id>` registers it anyway.
+
 ## Testing with mock mode
 
 When `MOCK_MODE=true`, deployments simulate infrastructure without real provisioning:

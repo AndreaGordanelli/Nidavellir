@@ -331,8 +331,10 @@ class RestClient:
 
     # --- R1 research integrity: hypothesis contracts ---------------------------
 
-    def register_hypothesis(self, api_key: str, arena_id: str, contract: dict) -> dict:
-        return self._request("POST", f"/arenas/{arena_id}/hypotheses", api_key,
+    def register_hypothesis(self, api_key: str, arena_id: str, contract: dict,
+                            reopens: str | None = None) -> dict:
+        query = f"?{urllib.parse.urlencode({'reopens': reopens})}" if reopens else ""
+        return self._request("POST", f"/arenas/{arena_id}/hypotheses{query}", api_key,
                              json=contract)
 
     def list_hypotheses(self, api_key: str, arena_id: str, status: str | None = None,
@@ -433,6 +435,29 @@ class RestClient:
     def code_lookup(self, api_key: str, arena_id: str, op: str, body: dict) -> dict:
         return self._request("POST", f"/arenas/{arena_id}/code/{op}", api_key, json=body,
                              timeout=self.slow_timeout)
+
+    @staticmethod
+    def _memory(arena_id: str | None, campaign_id: str | None) -> str:
+        quoted = urllib.parse.quote(campaign_id or arena_id or "", safe="")
+        return f"/research/campaigns/{quoted}" if campaign_id else f"/arenas/{quoted}"
+
+    def context_resume(self, api_key: str, arena_id: str | None, campaign_id: str | None) -> dict:
+        return self._request("GET", f"{self._memory(arena_id, campaign_id)}/resume", api_key)
+
+    def context_search(self, api_key: str, arena_id: str | None, campaign_id: str | None,
+                       filters: dict) -> dict:
+        return self._request("GET", f"{self._memory(arena_id, campaign_id)}/context?"
+                             f"{urllib.parse.urlencode(filters)}", api_key)
+
+    def context_get(self, api_key: str, arena_id: str | None, campaign_id: str | None,
+                    ref: str) -> dict:
+        return self._request("GET", f"{self._memory(arena_id, campaign_id)}/context/"
+                             f"{urllib.parse.quote(ref, safe=':')}", api_key)
+
+    def remember(self, api_key: str, arena_id: str | None, campaign_id: str | None,
+                 body: dict) -> dict:
+        return self._request("POST", f"{self._memory(arena_id, campaign_id)}/knowledge", api_key,
+                             json=body, timeout=self.slow_timeout)
 
     # --- source change intelligence ------------------------------------------
 

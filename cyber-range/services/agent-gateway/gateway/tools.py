@@ -41,11 +41,13 @@ def _hyp(hypothesis_id: str | None) -> dict:
     return {"hypothesis_id": hypothesis_id} if hypothesis_id else {}
 
 
-def register_hypothesis(ctx: GatewayContext, arena_id: str, contract: dict) -> dict:
+def register_hypothesis(ctx: GatewayContext, arena_id: str, contract: dict,
+                        reopens: str | None = None) -> dict:
     """R1: register a hypothesis contract (all fields required)."""
     _guard(ctx, "register_hypothesis")
     try:
-        result = ctx.client.register_hypothesis(ctx.session.api_key, arena_id, contract)
+        result = ctx.client.register_hypothesis(
+            ctx.session.api_key, arena_id, contract, **({"reopens": reopens} if reopens else {}))
     except Exception:
         _trace(ctx, "register_hypothesis", {"id": (contract or {}).get("id")}, ok=False,
                arena_id=arena_id)
@@ -155,6 +157,23 @@ def code_lookup(ctx: GatewayContext, arena_id: str, op: str, **fields) -> dict:
         first = result["start"]
         result["text"] = "\n".join(f"{number:>6}  {line}" for number, line in enumerate(
             result["text"].split("\n"), first)) if result["end"] >= first else ""
+    return result
+
+
+def context(ctx: GatewayContext, tool: str, arena_id: str | None, campaign_id: str | None,
+            *args) -> dict:
+    """RE-05: context_resume, context_search, context_get and remember. The campaign id
+    alone is enough for a session that has nothing else."""
+    _guard(ctx, tool)
+    if bool(arena_id) == bool(campaign_id):
+        raise ValueError("pass either arena_id or campaign_id")
+    shown = {"campaign_id": campaign_id, **({"ref": args[0]} if tool == "context_get" else {})}
+    try:
+        result = getattr(ctx.client, tool)(ctx.session.api_key, arena_id, campaign_id, *args)
+    except Exception:
+        _trace(ctx, tool, shown, ok=False, arena_id=arena_id)
+        raise
+    _trace(ctx, tool, {**shown, "ref": result.get("ref")}, ok=True, arena_id=arena_id)
     return result
 
 

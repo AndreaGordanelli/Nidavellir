@@ -16,7 +16,7 @@ logger = logging.getLogger(__name__)
 KEY = "operator_messages"
 # A session that begins with one of these has no memory of earlier messages, so it
 # gets every one that is still open.
-STARTS_SESSION = frozenset({"announce_agent", "digest"})
+STARTS_SESSION = frozenset({"announce_agent", "digest", "context_resume"})
 
 
 class ToolFailed(Exception):

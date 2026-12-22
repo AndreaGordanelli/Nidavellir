@@ -21,6 +21,7 @@ import campaign_membership
 import campaigns
 import finding_groups
 import http_transactions
+import knowledge
 import projection
 import research_integrity as ri
 import research_scope
@@ -78,9 +79,12 @@ def hypothesis_schema(principal: Principal = Depends(require_principal)):
 
 @router.post("/arenas/{instance_id}/hypotheses", status_code=201)
 def register_hypothesis(instance_id: str, body: dict = Body(...),
+                        reopens: str | None = Query(default=None, min_length=1, max_length=80),
                         principal: Principal = Depends(require_principal)):
     """R1: register a hypothesis contract. A contract missing any required field is
-    refused with the field named; an id the campaign already uses is 409."""
+    refused with the field named; an id the campaign already uses is 409. So is the
+    dedup_key of a hypothesis that was refuted, or that an operator stopped, unless
+    ``reopens`` names it."""
     _arena(instance_id)
     require_binding(principal, instance_id, bindings.CAP_EXEC)
     try:
@@ -95,9 +99,17 @@ def register_hypothesis(instance_id: str, body: dict = Body(...),
             raise ri.ResearchRefused(
                 "hypothesis_exists", f"hypothesis {contract['id']!r} is already registered "
                 f"({row.outcome or row.status}); use it or choose another id")
+        ended = knowledge.ended_with(session, scope.key, contract["dedup_key"])
+        if ended is not None and reopens != ended.key:
+            raise ri.ResearchRefused(
+                "already_refuted", f"hypothesis {ended.key!r} had this dedup_key and ended "
+                f"{ended.outcome}: {(ended.note or 'no note')[:300]}. Work on something else, or "
+                f"pass reopens={ended.key!r} if you have something it did not consider",
+                hypothesis_id=ended.key)
         db.append_event(session, instance_id, ri.HYPOTHESIS_REGISTERED,
                         {"schema": ri.HYPOTHESIS_SCHEMA, "contract": contract,
-                         "contract_digest": digest}, actor=principal.name)
+                         "contract_digest": digest,
+                         **({"reopens": ended.key} if ended else {})}, actor=principal.name)
     return {"arena_id": instance_id, "campaign_id": scope.campaign_id, "id": contract["id"],
             "status": "open", "contract_digest": digest,
             "research_mode": research_scope.mode(scope)}

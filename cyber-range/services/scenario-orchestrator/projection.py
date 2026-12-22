@@ -21,8 +21,9 @@ from sqlalchemy import delete, select, update
 import bindings
 import research_integrity as ri
 from models import (
-    AgentBinding, Campaign, CampaignArena, CampaignSource, CodeFile, Direction, DirectionReceipt, Event, Finding,
-    FindingEvidence, Hypothesis, ProjectionState, ResearchStep,
+    AgentBinding, Campaign, CampaignArena, CampaignSource, CodeFile, Direction, DirectionReceipt, Event,
+    Finding, FindingEvidence, Hypothesis, Knowledge, KnowledgeCite, ProjectionState,
+    ResearchStep,
 )
 from timeutil import db_now
 
@@ -38,7 +39,8 @@ LINEAGE_EVENT = "campaign_lineage"
 ARENA_EVENT = "campaign_arena"
 VERIFICATION_EVENT = "finding_verification"
 TABLES = (Campaign, CampaignArena, Hypothesis, Finding, AgentBinding, FindingEvidence,
-          ResearchStep, Direction, DirectionReceipt, CampaignSource, CodeFile)
+          ResearchStep, Direction, DirectionReceipt, CampaignSource, CodeFile, Knowledge,
+          KnowledgeCite)
 DIRECTION_EVENT = "direction_sent"
 RECEIPT_EVENT = "direction_receipt"
 CLOSED_EVENT = "direction_closed"
@@ -49,6 +51,9 @@ STORED_EVENT = "http_transaction_indexed"
 SOURCE_EVENT = "campaign_source"
 SOURCE_REMOVED_EVENT = "campaign_source_removed"
 CODE_EVENT = "code_lookup"
+KNOWLEDGE_EVENT = "knowledge_recorded"
+KNOWLEDGE_REVIEW_EVENT = "knowledge_reviewed"
+KNOWLEDGE_STATES = ("claim", "confirmed", "rejected", "replaced")
 
 
 # --- reads shared by handlers and callers ---------------------------------------
@@ -315,6 +320,45 @@ def _source(session, event, payload):
         requested_ref=payload["requested_ref"], files=payload["files"],
         rule_pack=payload.get("rule_pack"), current=1, pinned_by=event.actor,
         pinned_at=event.ts))
+    # The pin looked up every cited path at the new commit, so this needs no repository.
+    blobs = payload.get("cited") or {}
+    for cite in session.scalars(select(KnowledgeCite).join(
+            Knowledge, Knowledge.id == KnowledgeCite.knowledge_id).where(
+            Knowledge.campaign_id == campaign_id, KnowledgeCite.source == payload["name"])):
+        stale = int(blobs.get(cite.path) != cite.blob)
+        if stale != cite.stale:
+            cite.stale, cite.stale_since = stale, event.ts if stale else None
+
+
+def _knowledge(session, event, payload):
+    human = payload["author_kind"] == "human"
+    cites = payload["cites"]
+    session.add(Knowledge(
+        id=event.id, campaign_id=event.lab_id.removeprefix(CAMPAIGN_SCOPE), kind=payload["kind"],
+        state="confirmed" if human else "claim", title=payload["title"], body=payload["body"],
+        search_text="\n".join([payload["title"], payload["body"], payload["source_file"] or "",
+                               *[f"{cite['path']} {cite['symbol'] or ''}" for cite in cites]]),
+        digest=payload["digest"], author=event.actor, author_kind=payload["author_kind"],
+        arena_id=payload["arena_id"], hypothesis_id=payload["hypothesis_row"],
+        steps=json.dumps(payload["steps"]), source_file=payload["source_file"],
+        source_heading=payload["source_heading"], recorded_at=event.ts,
+        reviewed_by=event.actor if human else None, reviewed_at=event.ts if human else None))
+    for position, cite in enumerate(cites):
+        session.add(KnowledgeCite(
+            knowledge_id=event.id, position=position, source=cite["source"], path=cite["path"],
+            commit_sha=cite["commit"], blob=cite["blob"], start_line=cite["start"],
+            end_line=cite["end"], symbol=cite["symbol"], stale=int(cite["stale"]),
+            stale_since=event.ts if cite["stale"] else None))
+    old = session.get(Knowledge, payload["replaces"]) if payload["replaces"] else None
+    if old is not None:
+        old.state, old.replaced_by = "replaced", event.id
+
+
+def _knowledge_reviewed(session, event, payload):
+    row = session.get(Knowledge, payload["id"])
+    if row is not None:
+        row.state, row.review_note = payload["state"], payload.get("note")
+        row.reviewed_by, row.reviewed_at = event.actor, event.ts
 
 
 def _source_removed(session, event, payload):
@@ -514,6 +558,8 @@ HANDLERS = {
     SOURCE_EVENT: _source,
     SOURCE_REMOVED_EVENT: _source_removed,
     CODE_EVENT: _code,
+    KNOWLEDGE_EVENT: _knowledge,
+    KNOWLEDGE_REVIEW_EVENT: _knowledge_reviewed,
     DIRECTION_EVENT: _direction,
     RECEIPT_EVENT: _receipt,
     CLOSED_EVENT: _direction_closed,

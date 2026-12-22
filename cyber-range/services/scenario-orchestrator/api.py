@@ -37,11 +37,11 @@ import database
 import dockerfile_synth
 import evidence_artifact
 import event_visibility
-import research_digest
 import research_integrity
 import research_routes
 import research_scope
 import research_steps
+import resume
 import eval_export
 import eval_model_driver
 import generator
@@ -71,6 +71,7 @@ import validators
 import validation_evidence
 import evidence_review
 import code_routes
+import context_routes
 import direction_routes
 import finding_drafts
 import finding_groups
@@ -3653,33 +3654,9 @@ def arena_digest(instance_id: str, principal: Principal = Depends(require_princi
     if arena is None:
         raise HTTPException(status_code=404, detail="Arena not found")
     binding = _require_arena_member(principal, instance_id)
-    agent = principal.role not in OPERATOR_ROLES
-    stance = binding.get("stance") if binding else None
-    campaign = db.campaign_of(instance_id)
-    owned = {"campaign_id": campaign["campaign_id"]} if campaign else None
-    findings = (db.read_events(**owned) if owned
-                else db.list_events(instance_id, limit=None, types=("finding",)))
-    activity = db.list_events(instance_id, limit=50,
-                              types=research_digest.MEANINGFUL_TYPES)
-    sessions = db.list_events(instance_id, limit=None, types=("agent_session",))
-    if agent:
-        findings = event_visibility.redact_for_agent(findings, stance)
-        activity = event_visibility.redact_for_agent(activity, stance)
-    can_extend = (not agent) or bool(
-        binding and not binding.get("paused")
-        and bindings.stance_permits(stance, bindings.CAP_EXTEND))
-    research = research_scope.summary(instance_id, arena)
-    in_use = (research["research_mode"] or research["sweep_count"]
-              or research["hypotheses"]["open"] or research["hypotheses"]["tested"])
-    doc = research_digest.build(
-        arena=arena, budget=db.budget_status(instance_id),
-        finding_events=findings, activity_events=activity,
-        session_count=len(sessions), now=db_now(),
-        verdicts=None if agent else db.finding_verdicts(
-            **(owned or {"arena_id": instance_id})),
-        can_extend=can_extend, research=research if in_use else None,
-    )
-    return Response(content=research_digest.render(doc), media_type="application/json")
+    return Response(content=resume.digest(
+        arena, agent=principal.role not in OPERATOR_ROLES, binding=binding),
+        media_type="application/json")
 
 
 @app.post("/arenas/{instance_id}/budget/policy")
@@ -7478,6 +7455,7 @@ def get_source_review_fix_link(session_id: str, link_id: str,
 
 
 app.include_router(code_routes.router)
+app.include_router(context_routes.router)
 app.include_router(direction_routes.router)
 app.include_router(http_actions.router)
 app.include_router(http_routes.router)

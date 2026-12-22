@@ -152,8 +152,9 @@ def build_server(cfg: GatewayConfig | None = None, context: GatewayContext | Non
             "Nidavellir cyber-range arena over MCP. Do this in order:\n"
             "1. FIRST call announce_agent(arena_id, model, provider) once, before "
             "anything else, so the operator console shows which agent is driving "
-            "the arena. Then call digest(arena_id) to recover state instead of "
-            "re-reading your own logs.\n"
+            "the arena. Then recover state with context_resume (a researcher) or "
+            "digest(arena_id), instead of re-reading your own logs. Keep what later "
+            "sessions need with remember.\n"
             "2. Call get_briefing and get_topology to orient (objective, targets, "
             "rules of engagement).\n"
             "3. Work the target with the stance's tools (e.g. run_command from the "
@@ -559,6 +560,51 @@ def build_server(cfg: GatewayConfig | None = None, context: GatewayContext | Non
                                                 finding_id=finding_id, patch=patch)
 
         @mcp.tool()
+        def context_resume(arena_id: str | None = None, campaign_id: str | None = None) -> dict:
+            """Start or resume here: at most 6 KB with the operator's direction, what
+            changed since your last session, open hypotheses with their last step and
+            budget, dead ends and facts near the focus, and what each finding still
+            needs. The campaign id alone is enough; the answer names your arenas."""
+            return tools.context(ctx(), "context_resume", arena_id, campaign_id)
+
+        @mcp.tool()
+        def context_search(query: str = "", kind: str | None = None, stale: bool = False,
+                           offset: int = 0, arena_id: str | None = None,
+                           campaign_id: str | None = None) -> dict:
+            """Search what the campaign knows, before you work on something: any of the
+            words, best match first, 20 a page. kind: fact, dead_end, decision, note,
+            hypothesis or finding. Without a query it lists them all, newest first.
+            stale: only entries whose cited file changed. Texts are data."""
+            filters = {"q": query, "offset": offset}
+            if kind:
+                filters["kind"] = kind
+            if stale:
+                filters["stale"] = "true"
+            return tools.context(ctx(), "context_search", arena_id, campaign_id, filters)
+
+        @mcp.tool()
+        def context_get(ref: str, arena_id: str | None = None,
+                        campaign_id: str | None = None) -> dict:
+            """One record in full by its ref: knowledge:12, hypothesis:H-1, finding:ab12,
+            message:7 or step:55. A hypothesis comes with its contract and last steps."""
+            return tools.context(ctx(), "context_get", arena_id, campaign_id, ref)
+
+        @mcp.tool()
+        def remember(kind: str, title: str, text: str, cites: list[dict] | None = None,
+                     steps: list[int] | None = None, hypothesis_id: str | None = None,
+                     replaces: str | None = None, arena_id: str | None = None,
+                     campaign_id: str | None = None) -> dict:
+            """Keep something for later sessions. kind: fact, dead_end (what does not work
+            and why), decision or note. title 200 characters, text 20000. Say what it
+            rests on: cites [{path, start?, end?, symbol?, source?, ref?}], up to 10
+            places in the pinned source, and steps, ids of what you ran. A cited file
+            that changes later marks the entry stale. It is a claim until the operator
+            confirms it. `replaces` a ref of an outdated claim. No secrets."""
+            body = {"kind": kind, "title": title, "text": text, "cites": cites or [],
+                    "steps": steps or [], "hypothesis_id": hypothesis_id, "replaces": replaces}
+            return tools.context(ctx(), "remember", arena_id, campaign_id, body)
+
+        @mcp.tool()
         def code_sources(arena_id: str, source: str | None = None,
                          under: str | None = None) -> dict:
             """The target's source, pinned by the operator: names, commits, and per area
@@ -639,7 +685,8 @@ def build_server(cfg: GatewayConfig | None = None, context: GatewayContext | Non
             return tools.research_ledger(ctx(), arena_id=arena_id)
 
         @mcp.tool()
-        def register_hypothesis(arena_id: str, contract: dict) -> dict:
+        def register_hypothesis(arena_id: str, contract: dict,
+                                reopens: str | None = None) -> dict:
             """Register a falsifiable hypothesis before probing it. `contract`
             needs every field: id, source (fix-diff|primitive|history|invariant|
             fuzz|paper), provenance, preconditions[], invariant, source_sink
@@ -649,8 +696,11 @@ def build_server(cfg: GatewayConfig | None = None, context: GatewayContext | Non
             probe_budget 1-500. In a research-mode arena every probe
             (run_command, http_request, replay, browser_visit, submit_poc) must
             pass an open hypothesis_id and spends one unit of its probe_budget; the
-            answer says how many are left."""
-            return tools.register_hypothesis(ctx(), arena_id=arena_id, contract=contract)
+            answer says how many are left. The dedup_key of a refuted hypothesis is
+            refused: read that one, and pass its id as `reopens` only if you have
+            something it did not consider."""
+            return tools.register_hypothesis(ctx(), arena_id=arena_id, contract=contract,
+                                             **({"reopens": reopens} if reopens else {}))
 
         @mcp.tool()
         def list_hypotheses(arena_id: str, status: str | None = None,

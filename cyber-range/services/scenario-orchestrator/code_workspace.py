@@ -23,7 +23,7 @@ import projection
 import redaction
 import research_code
 from database import Database, _stringify
-from models import CampaignSource, CodeFile
+from models import CampaignSource, CodeFile, Knowledge, KnowledgeCite
 from research_code import ResearchCodeError, run_git_bytes
 
 NOTE = ("Files opened through Nidavellir. An agent may also read source elsewhere, so an "
@@ -119,11 +119,23 @@ def pin(session, campaign_id: str, *, name: str, checkout_name: str, ref: str,
         raise ResearchCodeError("unknown rule pack")
     repo = checkout(checkout_name)
     commit = research_code.resolve_ref(repo, ref)
+    files = tree(repo, commit)
     return Database._append_event(
         session, projection.CAMPAIGN_SCOPE + campaign_id, actor, projection.SOURCE_EVENT, {
             "campaign_id": campaign_id, "name": name, "checkout": checkout_name,
-            "requested_ref": ref, "commit": commit, "files": len(tree(repo, commit)),
-            "rule_pack": rule_pack}).id
+            "requested_ref": ref, "commit": commit, "files": len(files),
+            "rule_pack": rule_pack,
+            # RE-05: what tells entries apart that cite a file changed by this move.
+            "cited": cited_blobs(session, campaign_id, name, files)}).id
+
+
+def cited_blobs(session, campaign_id: str, source: str, files: dict[str, str]) -> dict:
+    """path -> its blob in ``files``, or None when it is gone, for every path the
+    campaign's entries cite in this source. The pin records it (see projection)."""
+    paths = session.scalars(select(KnowledgeCite.path).distinct().join(
+        Knowledge, Knowledge.id == KnowledgeCite.knowledge_id).where(
+        Knowledge.campaign_id == campaign_id, KnowledgeCite.source == source))
+    return {path: files.get(path) for path in paths}
 
 
 def unpin(session, campaign_id: str, name: str, actor: str) -> bool:
@@ -160,7 +172,7 @@ def choose(campaign_id: str, name: str | None) -> CampaignSource:
     return found[0]
 
 
-def _at(row: CampaignSource, ref: str | None) -> tuple[Path, str]:
+def revision(row: CampaignSource, ref: str | None) -> tuple[Path, str]:
     repo = checkout(row.checkout)
     return repo, research_code.resolve_ref(repo, ref or row.commit_sha)
 
@@ -218,6 +230,17 @@ def _entry(repo: Path, commit: str, path: str) -> tuple[str, str, str]:
     raise ResearchCodeError(f"no {path!r} at {commit[:12]}")
 
 
+def locate(row: CampaignSource, path: str, ref: str | None = None) -> dict:
+    """The version of one regular file at a commit, and its version at the pin."""
+    repo, commit = revision(row, ref)
+    path = _path(path)
+    mode, kind, blob = _entry(repo, commit, path)
+    if kind != "blob" or mode not in _REGULAR:
+        raise ResearchCodeError(f"{path!r} is not a file")
+    return {"path": path, "commit": commit, "blob": blob,
+            "blob_at_pin": tree(repo, row.commit_sha).get(path)}
+
+
 def _listing(repo: Path, commit: str, path: str) -> dict:
     raw, truncated = run_git_bytes(repo, "ls-tree", "-z", f"{commit}:{path}",
                                    max_bytes=MAX_SEARCH_BYTES)
@@ -235,7 +258,7 @@ def _listing(repo: Path, commit: str, path: str) -> dict:
 def read(row: CampaignSource, path: str | None, *, start: int = 1, lines: int = 200,
          ref: str | None = None) -> dict:
     """A range of one file, or the entries of a directory."""
-    repo, commit = _at(row, ref)
+    repo, commit = revision(row, ref)
     path = _path(path)
     answer = {"source": row.name, "commit": commit, "pinned": commit == row.commit_sha}
     if not path:
@@ -272,7 +295,7 @@ def read(row: CampaignSource, path: str | None, *, start: int = 1, lines: int = 
 def search(row: CampaignSource, query: str, *, regex: bool = False, ignore_case: bool = False,
            paths: list[str] | None = None, offset: int = 0, ref: str | None = None) -> dict:
     """Lines containing ``query``, as text unless ``regex`` (POSIX extended)."""
-    repo, commit = _at(row, ref)
+    repo, commit = revision(row, ref)
     if not query.strip() or any(char in query for char in "\n\r\0"):
         raise ResearchCodeError("search for one line of text")
     raw, truncated = run_git_bytes(
@@ -314,7 +337,7 @@ def rules(row: CampaignSource, rule: str, *, paths: list[str] | None = None,
 def history(row: CampaignSource, path: str | None = None, *, offset: int = 0,
             ref: str | None = None) -> dict:
     """Commits that changed a file or directory, newest first, back from the revision."""
-    repo, commit = _at(row, ref)
+    repo, commit = revision(row, ref)
     path = _path(path)
     raw, _ = run_git_bytes(repo, "log", f"--skip={offset}", f"--max-count={PAGE + 1}", "-z",
                            "--format=%H%x1f%an%x1f%cI%x1f%s", commit, "--",
@@ -333,7 +356,7 @@ def history(row: CampaignSource, path: str | None = None, *, offset: int = 0,
 def compare(row: CampaignSource, from_ref: str, *, to_ref: str | None = None,
             path: str | None = None, offset: int = 0) -> dict:
     """What changed between two revisions: the files, or the patch of one file."""
-    repo, new = _at(row, to_ref)
+    repo, new = revision(row, to_ref)
     old = research_code.resolve_ref(repo, from_ref)
     path = _path(path)
     answer = {"source": row.name, "from_commit": old, "to_commit": new, "path": path}

@@ -45,6 +45,7 @@ contributors understand the reasoning instead of re-litigating it.
 | [0023](0023-direction-channel.md) | Operators direct agents through the gateway | Accepted |
 | [0024](0024-tool-frame-and-accounts.md) | One frame for the arena tools, named HTTP accounts | Accepted |
 | [0025](0025-code-workspace.md) | A read-only code workspace on pinned commits | Accepted |
+| [0026](0026-knowledge-and-resume-packet.md) | Campaign knowledge and the resume packet | Accepted |
 
 > **Product framing:** the 2026-06-13 pivot established the bring-your-own-agent
 > arena. The 2026-08-10 reorganization (ADR-0012) makes the GUI-driven

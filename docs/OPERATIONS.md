@@ -207,6 +207,32 @@ RESEARCH_SOURCES_HOST_DIR=/srv/research/sources     # holds /srv/research/source
 - The checkout of source review (below) can be pinned too, as `research-repo`.
 - Keep the directory outside `data/`, `runs/`, `keys/` and `traces/`, or backups grow by it.
 
+## Importing notes into a campaign (RE-05)
+
+`scripts/import-notes.py` sends the Markdown files below a directory to the orchestrator, from
+the host that holds them. It changes no note and prints names and counts only.
+
+1. Back up first: events are append-only, so an import can be rejected entry by entry but not
+   removed.
+2. If the notes name source files, pin that source on the campaign's Code page.
+3. Dry run. `--ref` is the revision the notes were written about; leave out `--source` and
+   `--ref` when they name no code. `--exclude` takes a glob and can be repeated.
+
+```
+read -rs NIDAVELLIR_API_KEY && export NIDAVELLIR_API_KEY     # an operator key
+scripts/import-notes.py /srv/notes --campaign <id> --source app --ref v1.0
+```
+
+4. Read the counts per file, then run the same line with `--write`. Running it again adds only
+   what is new.
+
+- Each section with text of its own becomes one unconfirmed entry with its file and heading.
+  Sections below a heading that starts with "Dead end", "Refuted", "Ruled out" or "Negative
+  result" are filed as dead ends, everything else as notes.
+- Every agent that researches in this campaign can read what is imported.
+- Values that look like credentials (`password: ...`) are masked before they are stored.
+- While a batch of 50 files is recorded, other changes to the same campaign wait, a few seconds.
+
 ## Source review checkout (UI-R4)
 
 Source review reads one Git checkout that the operator provisions; no service clones,

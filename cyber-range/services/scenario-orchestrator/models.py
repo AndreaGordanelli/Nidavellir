@@ -483,6 +483,56 @@ class CodeFile(Base):
     last_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
 
 
+class Knowledge(Base):
+    """What a campaign knows (RE-05). ``id`` is the event that recorded it."""
+
+    __tablename__ = "knowledge"
+    __table_args__ = (
+        UniqueConstraint("campaign_id", "digest", name="uq_knowledge_digest"),
+        Index("ix_knowledge_campaign", "campaign_id", "state", "kind"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
+    campaign_id: Mapped[str] = mapped_column(Text, nullable=False)
+    kind: Mapped[str] = mapped_column(Text, nullable=False)  # fact|dead_end|decision|note
+    state: Mapped[str] = mapped_column(Text, nullable=False)  # claim|confirmed|rejected|replaced
+    title: Mapped[str] = mapped_column(Text, nullable=False)
+    body: Mapped[str] = mapped_column(Text, nullable=False)
+    search_text: Mapped[str] = mapped_column(Text, nullable=False)
+    digest: Mapped[str] = mapped_column(Text, nullable=False)
+    author: Mapped[str] = mapped_column(Text, nullable=False)
+    author_kind: Mapped[str] = mapped_column(Text, nullable=False)  # agent|human|import
+    arena_id: Mapped[str | None] = mapped_column(Text)
+    hypothesis_id: Mapped[int | None] = mapped_column(Integer)  # hypotheses.id
+    steps: Mapped[str] = mapped_column(Text, nullable=False)  # JSON [research_steps.id, ...]
+    source_file: Mapped[str | None] = mapped_column(Text)  # of an imported note
+    source_heading: Mapped[str | None] = mapped_column(Text)
+    replaced_by: Mapped[int | None] = mapped_column(Integer)
+    recorded_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    reviewed_by: Mapped[str | None] = mapped_column(Text)
+    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime)
+    review_note: Mapped[str | None] = mapped_column(Text)
+
+
+class KnowledgeCite(Base):
+    """A place in the code an entry rests on, and whether the file changed since."""
+
+    __tablename__ = "knowledge_cites"
+    __table_args__ = (Index("ix_knowledge_cites_path", "source", "path"),)
+
+    knowledge_id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
+    position: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
+    source: Mapped[str] = mapped_column(Text, nullable=False)
+    path: Mapped[str] = mapped_column(Text, nullable=False)
+    commit_sha: Mapped[str] = mapped_column(Text, nullable=False)
+    blob: Mapped[str] = mapped_column(Text, nullable=False)
+    start_line: Mapped[int | None] = mapped_column(Integer)
+    end_line: Mapped[int | None] = mapped_column(Integer)
+    symbol: Mapped[str | None] = mapped_column(Text)
+    stale: Mapped[int] = mapped_column(Integer, nullable=False)
+    stale_since: Mapped[datetime | None] = mapped_column(DateTime)
+
+
 class HttpAccount(Base):
     """The credentials of one user of an arena's target (RE-11). Values are encrypted
     and never leave the server; this is not evidence and is not in the events."""
