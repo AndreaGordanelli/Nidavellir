@@ -76,11 +76,7 @@
 }
 .campaign-claim {
   display: block;
-  font-family: var(--sans, inherit);
-  font-size: 13px;
   font-weight: 500;
-  letter-spacing: 0;
   line-height: 1.45;
-  text-transform: none;
   overflow-wrap: anywhere;
 }

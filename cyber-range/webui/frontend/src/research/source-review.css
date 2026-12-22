@@ -9,6 +9,7 @@
   font-size: 13px;
   line-height: 1.5;
 }
+.panel > .campaign-limit,
 .panel > .source-review-form,
 .panel > .source-review-sessions,
 .panel > .source-review-facts,
@@ -231,7 +232,12 @@
   text-transform: uppercase;
 }
 .source-review-table tbody th {
+  color: var(--ink);
+  font-family: var(--f-sans);
+  font-size: 13px;
   font-weight: 600;
+  letter-spacing: 0;
+  text-transform: none;
 }
 .source-review-table tbody th button {
   padding: 0;
