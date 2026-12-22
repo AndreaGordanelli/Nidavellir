@@ -59,8 +59,8 @@ def test_identical_resend_dedups_onto_one_record():
     first = tx.record("arena-1", request=_request(), response=_response())
     second = tx.record("arena-1", request=_request(), response=_response())
     assert first["digest"] == second["digest"]
-    listed = tx.list_transactions("arena-1")
-    assert listed["total"] == 1
+    assert len(list(tx.unindexed(set()))) == 1
+    assert list(tx.unindexed({("arena-1", first["digest"])})) == []
 
 
 def test_modified_replay_is_a_new_linked_record():
@@ -109,30 +109,12 @@ def test_invalid_digest_is_rejected():
         tx.get("arena-1", "../../etc/passwd")
 
 
-def test_list_is_newest_first_bounded_and_tolerates_torn_writes(tmp_path):
-    import time
-
-    digests = []
-    for i in range(5):
-        public = tx.record(
-            "arena-1",
-            request=_request(path=f"/p{i}"),
-            response=_response(),
-        )
-        digests.append(public["digest"])
-        time.sleep(0.002)
-    # A torn write (manifest only) must not break listing.
+def test_the_import_skips_torn_writes():
+    kept = tx.record("arena-1", request=_request(), response=_response())
     torn_dir = config.HTTP_TRANSACTIONS_DIR / "torn" / "aa"
     torn_dir.mkdir(parents=True)
     (torn_dir / "manifest.json").write_text('{"digest": "sha256:' + "b" * 64 + '"}')
-
-    listed = tx.list_transactions("arena-1", limit=3)
-    assert listed["total"] == 5
-    assert len(listed["transactions"]) == 3
-    returned = [t["digest"] for t in listed["transactions"]]
-    assert returned == list(reversed(digests))[:3]
-    page_two = tx.list_transactions("arena-1", limit=3, offset=2)
-    assert [t["digest"] for t in page_two["transactions"]] == list(reversed(digests))[2:5]
+    assert [digest for _, digest, _ in tx.unindexed(set())] == [kept["digest"]]
 
 
 def test_manifest_survives_payload_directory_listing_after_destroy():

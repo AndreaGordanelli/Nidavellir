@@ -158,12 +158,24 @@ def summary(arena_id: str, record: dict) -> dict:
     return {"arena_id": arena_id, "lineage": lineage(scope, record), **summary_of(scope)}
 
 
+def require_known(arena_id: str, hypothesis_id: str | None) -> None:
+    """RE-02: a citation that names nothing would silently leave its action unlinked."""
+    if hypothesis_id is None:
+        return
+    with Database()._session() as session:
+        if projection.find_hypothesis(session, arena_id, hypothesis_id) is None:
+            raise HTTPException(status_code=404, detail={
+                "code": "unknown_hypothesis",
+                "message": f"hypothesis {hypothesis_id!r} is not registered here"})
+
+
 def probe_gate(principal: Principal, arena_id: str, hypothesis_id: str | None,
                action: str) -> None:
     """R1: with research mode on, an agent's probe (exec, HTTP request or replay,
     browser visit, PoC job) must cite an open hypothesis with budget left; the probe
     is charged before it runs. Operators, and scopes with the mode off, are unaffected."""
     if principal.role in OPERATOR_ROLES:
+        require_known(arena_id, hypothesis_id)
         return
     scope = of(arena_id)
     if not mode(scope):

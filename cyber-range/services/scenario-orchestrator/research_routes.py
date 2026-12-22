@@ -24,10 +24,12 @@ import http_transactions
 import projection
 import research_integrity as ri
 import research_scope
+import research_steps
 import validation_evidence
 from access import OPERATOR_ROLES, require_arena_member, require_binding, require_operator
 from auth import Principal, require_principal
 from database import Database
+from http_routes import StepFilters
 from models import CampaignArena, Deployment, Finding, Hypothesis
 
 logger = logging.getLogger("API")
@@ -471,3 +473,39 @@ def list_unassigned_arenas(principal: Principal = Depends(require_principal)):
             "status": getattr(records.get(arena_id), "status", None),
             "findings": findings.get(arena_id, 0), "hypotheses": hypotheses.get(arena_id, 0)}
             for arena_id in ids]}
+
+
+@router.get("/research/campaigns/{campaign_id}/steps")
+def list_research_campaign_steps(campaign_id: str, filters: StepFilters = Depends(),
+                                 tool: Literal[research_steps.TOOLS] | None = None,  # type: ignore[valid-type]
+                                 before: int | None = Query(default=None, ge=1),
+                                 limit: int = Query(default=50, ge=1, le=200),
+                                 principal: Principal = Depends(require_principal)):
+    """Every action taken in the campaign's arenas, newest first."""
+    require_operator(principal)
+    _campaign(lambda: campaigns.require(db, campaign_id))
+    return research_steps.page({**filters.within(campaign_id=campaign_id), "tool": tool},
+                               limit=limit, before=before)
+
+
+@router.get("/arenas/{instance_id}/steps")
+def list_arena_steps(instance_id: str, filters: StepFilters = Depends(),
+                     tool: Literal[research_steps.TOOLS] | None = None,  # type: ignore[valid-type]
+                     before: int | None = Query(default=None, ge=1),
+                     limit: int = Query(default=50, ge=1, le=200),
+                     principal: Principal = Depends(require_principal)):
+    """Every action taken in the arena, newest first."""
+    _arena(instance_id)
+    require_arena_member(principal, instance_id)
+    return research_steps.page({**filters.within(arena_id=instance_id), "tool": tool},
+                               limit=limit, before=before)
+
+
+@router.get("/findings/{finding_id}/trace")
+def trace_finding(finding_id: str, principal: Principal = Depends(require_principal)):
+    """From a finding to the hypothesis it answers and every step taken for it."""
+    require_operator(principal)
+    found = research_steps.trace(finding_id)
+    if found is None:
+        raise HTTPException(status_code=404, detail="finding not found")
+    return found

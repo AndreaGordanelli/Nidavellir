@@ -37,6 +37,7 @@ from models import (
     AgentBinding, AgentBuild, ApiKey, Base, BudgetAccount, BudgetAction, BudgetControl, BudgetGate,
     Campaign, CampaignArena, CopilotChat, CopilotMessage, Deployment,
     EvalChallenge, EvalRun, EvalSuite, EvalTrial, Evaluation, Event, Finding,
+    ResearchStep,
     ForwardLease, LifecycleRecipe, ModelConnection, PocJob,
     ResetOperation, Span,
 )
@@ -2243,16 +2244,11 @@ class Database:
 
     def has_http_capture(self, lab_id: str, actor: str, digest: str) -> bool:
         """An immutable body-free execution receipt proves deduplicated capture access.
-
-        Event payloads are serialized by _append_event with json.dumps. Match the
-        complete named digest field, not a replay_of or another reference.
         """
-        needle = json.dumps({"transaction_digest": digest})[1:-1]
         with self._session() as session:
-            query = select(Event.id).where(
-                Event.lab_id == lab_id, Event.actor == actor,
-                Event.type == "http_request", Event.payload.contains(needle)).limit(1)
-            return session.scalar(query) is not None
+            return session.scalar(select(ResearchStep.id).where(
+                ResearchStep.digest == digest, ResearchStep.arena_id == lab_id,
+                ResearchStep.actor == actor, ResearchStep.tool == "http").limit(1)) is not None
 
     # --- research records (ADR-0021) ------------------------------------------
 
@@ -2285,7 +2281,8 @@ class Database:
             "campaign_id": row.campaign_id, "research_key": row.research_key,
             "title": row.title, "cwe": row.cwe, "severity": row.severity, "actor": row.actor,
             "manual": bool(row.manual), "relation": row.relation,
-            "operator_verdict": row.operator_verdict, "reported_at": _stringify(row.reported_at)}
+            "operator_verdict": row.operator_verdict,
+            "reported_at": _stringify(row.reported_at)}
 
     def campaign_findings(self, campaign_id):
         """Findings of the campaign's arenas, oldest first."""

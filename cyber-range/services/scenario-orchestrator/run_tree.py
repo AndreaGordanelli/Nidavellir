@@ -33,7 +33,7 @@ MAX_FAILURES = 500
 FINDING_NAMES = {"findings", "findings/manual", "report_finding"}
 CYCLE_NAMES = {"announce_agent"}
 
-_HYP = re.compile(r'"hypothesis_id"\s*:\s*"([^"]{1,64})"')
+_HYP = re.compile(r'"hypothesis_id"\s*:\s*"([^"]{1,80})"')
 _DECLARED = re.compile(r'"contract"\s*:\s*\{[\s\S]*?"id"\s*:\s*"([^"]{1,64})"')
 _CLAIMS = [re.compile(rf'"{field}"\s*:\s*"((?:[^"\\]|\\.){{1,240}})')
            for field in ("title", "invariant", "expected_observable")]

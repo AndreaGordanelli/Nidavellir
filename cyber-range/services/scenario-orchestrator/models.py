@@ -390,7 +390,56 @@ class Finding(Base):
     fingerprint: Mapped[str | None] = mapped_column(Text)
     relation: Mapped[str | None] = mapped_column(Text)
     operator_verdict: Mapped[str | None] = mapped_column(Text)
+    hypothesis_id: Mapped[int | None] = mapped_column(Integer)  # hypotheses.id
     reported_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+
+
+class FindingEvidence(Base):
+    """A stored artifact a finding cites, and what for."""
+
+    __tablename__ = "finding_evidence"
+
+    finding_id: Mapped[str] = mapped_column(Text, primary_key=True)
+    digest: Mapped[str] = mapped_column(Text, primary_key=True)
+    role: Mapped[str] = mapped_column(Text, primary_key=True)
+    arena_id: Mapped[str] = mapped_column(Text, nullable=False)
+
+
+class ResearchStep(Base):
+    """One action taken in an arena, by whom, for which hypothesis, and what it
+    produced (RE-02). ``id`` is the event that recorded it. Bodies are not here:
+    ``digest`` names them in the content store and ``job_id`` names the PoC job."""
+
+    __tablename__ = "research_steps"
+    __table_args__ = (
+        Index("ix_steps_arena_tool", "arena_id", "tool", "id"),
+        Index("ix_steps_campaign", "campaign_id", "id"),
+        Index("ix_steps_hypothesis", "hypothesis_id", "id"),
+        Index("ix_steps_digest", "digest"),
+        Index("ix_steps_job", "job_id"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
+    arena_id: Mapped[str] = mapped_column(Text, nullable=False)
+    campaign_id: Mapped[str | None] = mapped_column(Text)
+    hypothesis_id: Mapped[int | None] = mapped_column(Integer)  # hypotheses.id
+    # How the hypothesis is known: cited | linked | span | probe_order; or why it is
+    # not: none (the action named none) | unrecorded (written before it was kept).
+    basis: Mapped[str] = mapped_column(Text, nullable=False)
+    actor: Mapped[str] = mapped_column(Text, nullable=False)
+    actor_kind: Mapped[str] = mapped_column(Text, nullable=False)  # agent | human
+    tool: Mapped[str] = mapped_column(Text, nullable=False)  # http | exec | browser | poc | file
+    node: Mapped[str | None] = mapped_column(Text)
+    method: Mapped[str | None] = mapped_column(Text)
+    target: Mapped[str | None] = mapped_column(Text)  # path, or the start of a command
+    result: Mapped[str] = mapped_column(Text, nullable=False)  # ok | failed | running
+    status: Mapped[int | None] = mapped_column(Integer)  # HTTP status or exit code
+    response_bytes: Mapped[int | None] = mapped_column(Integer)
+    elapsed_ms: Mapped[int | None] = mapped_column(Integer)
+    digest: Mapped[str | None] = mapped_column(Text)
+    job_id: Mapped[str | None] = mapped_column(Text)
+    replay_of: Mapped[str | None] = mapped_column(Text)
+    at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
 
 
 class AgentBinding(Base):

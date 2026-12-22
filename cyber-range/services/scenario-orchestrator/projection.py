@@ -13,25 +13,31 @@ from __future__ import annotations
 import hashlib
 import json
 from collections import Counter
+from datetime import datetime
 
 from sqlalchemy import delete, select, update
 
 import bindings
 import research_integrity as ri
 from models import (
-    AgentBinding, Campaign, CampaignArena, Event, Finding, Hypothesis, ProjectionState,
+    AgentBinding, Campaign, CampaignArena, Event, Finding, FindingEvidence, Hypothesis,
+    ProjectionState, ResearchStep,
 )
 from timeutil import db_now
 
 NAME = "research"
-VERSION = 1  # raise it when a handler changes what it writes
+VERSION = 2  # raise it when a handler changes what it writes
 
 CAMPAIGN_SCOPE = "campaign:"
 CAMPAIGN_EVENT = "research_campaign"
 LINEAGE_EVENT = "campaign_lineage"
 ARENA_EVENT = "campaign_arena"
 VERIFICATION_EVENT = "finding_verification"
-TABLES = (Campaign, CampaignArena, Hypothesis, Finding, AgentBinding)
+TABLES = (Campaign, CampaignArena, Hypothesis, Finding, AgentBinding, FindingEvidence,
+          ResearchStep)
+LINK_EVENT = "research_steps_linked"
+FAILED_EVENT = "action_failed"
+STORED_EVENT = "http_transaction_indexed"
 
 
 # --- reads shared by handlers and callers ---------------------------------------
@@ -121,8 +127,9 @@ def _arena(session, event, payload):
         row.key = _free_key(session, campaign.id, row.contract_id, arena_id)
         row.scope = row.campaign_id = campaign.id
         session.flush()
-    session.execute(update(Finding).where(Finding.arena_id == arena_id)
-                    .values(campaign_id=campaign.id))
+    for table in (Finding, ResearchStep):
+        session.execute(update(table).where(table.arena_id == arena_id)
+                        .values(campaign_id=campaign.id))
 
 
 def _registered(session, event, payload):
@@ -154,6 +161,12 @@ def _tested(session, event, payload):
     if row is not None and row.status == "open":
         row.status, row.outcome, row.note = "tested", payload.get("outcome"), payload.get("note")
         row.tested_by, row.tested_at = event.actor, event.ts
+        # Closing it with a finding says which hypothesis the finding answers.
+        for finding_id in payload.get("finding_ids") or []:
+            finding = session.get(Finding, finding_id)
+            if finding is not None and finding.hypothesis_id is None and (
+                    row.campaign_id or row.arena_id) == (finding.campaign_id or finding.arena_id):
+                finding.hypothesis_id = row.id
 
 
 def _finding(session, event, payload):
@@ -168,13 +181,121 @@ def _finding(session, event, payload):
         cwe=payload.get("cwe"), severity=payload.get("severity"), actor=event.actor,
         manual=int(bool(payload.get("manual"))), lineage=root.get("lineage"),
         fingerprint=root.get("fingerprint"),
-        relation=(payload.get("dedup") or {}).get("relation"), reported_at=event.ts))
+        relation=(payload.get("dedup") or {}).get("relation"), reported_at=event.ts,
+        hypothesis_id=_finding_hypothesis(session, event.lab_id, payload)))
+    for ref in payload.get("http_transactions") or []:
+        _cite(session, finding_id, event.lab_id, ref.get("digest"), "transaction")
+    for ref in payload.get("evidence_artifacts") or []:
+        _cite(session, finding_id, event.lab_id, ref.get("digest"), "artifact")
+    _cite_causality(session, finding_id, event.lab_id, payload.get("causality"))
 
 
 def _verification(session, event, payload):
     row = session.get(Finding, payload.get("finding_id") or "")
     if row is not None and row.arena_id == event.lab_id and payload.get("verdict"):
         row.operator_verdict = payload["verdict"]
+        _cite(session, row.id, event.lab_id, payload.get("evidence_digest"), "verification")
+        _cite_causality(session, row.id, event.lab_id, payload.get("causality"))
+
+
+def _finding_hypothesis(session, arena_id, payload) -> int | None:
+    """The hypothesis a report names, else the only one its cited requests tested."""
+    if payload.get("hypothesis_id"):
+        row = find_hypothesis(session, arena_id, payload["hypothesis_id"])
+        return row.id if row else None
+    return tested_by(session, arena_id, [
+        ref.get("digest") for ref in payload.get("http_transactions") or []])
+
+
+def tested_by(session, arena_id, digests) -> int | None:
+    """The one hypothesis these transactions tested; None when there are several."""
+    if not digests:
+        return None
+    tested = set(session.scalars(select(ResearchStep.hypothesis_id).where(
+        ResearchStep.arena_id == arena_id, ResearchStep.digest.in_(digests),
+        ResearchStep.hypothesis_id.is_not(None))))
+    return tested.pop() if len(tested) == 1 else None
+
+
+def _cite(session, finding_id, arena_id, digest, role):
+    if digest and session.get(FindingEvidence, (finding_id, digest, role)) is None:
+        session.add(FindingEvidence(finding_id=finding_id, digest=digest, role=role,
+                                    arena_id=arena_id))
+
+
+def _cite_causality(session, finding_id, arena_id, causality):
+    for name, ref in ri.causality_refs(causality or {}):
+        _cite(session, finding_id, ref.get("arena_id") or arena_id, ref.get("evidence_digest"),
+              name)
+
+
+def _step(tool, fields):
+    """A handler that writes one step; ``fields(payload)`` gives its own columns."""
+    def handler(session, event, payload):
+        cited = payload.get("hypothesis_id")
+        row = find_hypothesis(session, event.lab_id, cited) if cited else None
+        bound = session.get(AgentBinding, (event.lab_id, event.actor)) is not None
+        values = {"result": "ok", "node": payload.get("node"), **fields(payload)}
+        session.add(ResearchStep(**{
+            "id": event.id, "arena_id": event.lab_id,
+            "campaign_id": campaign_id_of(session, event.lab_id),
+            "hypothesis_id": row.id if row else None,
+            "basis": "cited" if row else "none" if "hypothesis_id" in payload else "unrecorded",
+            "actor": event.actor, "actor_kind": "agent" if bound else "human",
+            "tool": tool, "at": event.ts, **values}))
+    return handler
+
+
+def _http(p):
+    return {"method": p.get("method"), "target": p.get("path"), "status": p.get("status"),
+            "response_bytes": p.get("body_bytes"), "elapsed_ms": p.get("elapsed_ms"),
+            "digest": p.get("transaction_digest"), "replay_of": p.get("replay_of")}
+
+
+def _stored(session, event, payload):
+    """A stored transaction no event recorded, found by the import. Its own actor and
+    time come from its manifest."""
+    _step("http", _http)(session, event, payload)
+    session.flush()
+    row = session.get(ResearchStep, event.id)
+    row.actor = payload.get("actor") or event.actor
+    row.at = datetime.fromisoformat(payload["at"]) if payload.get("at") else event.ts
+    row.actor_kind = "agent" if session.get(
+        AgentBinding, (event.lab_id, row.actor)) is not None else "human"
+
+
+def _exec(p):
+    code = p.get("exit_code")
+    return {"target": (p.get("command") or "")[:512], "status": code,
+            "result": "ok" if code in (0, None) else "failed", "digest": p.get("output_sha256")}
+
+
+def _failed(session, event, payload):
+    _step(payload.get("tool") or "http", lambda p: {
+        "method": p.get("method"), "target": p.get("target"), "result": "failed"})(
+        session, event, payload)
+
+
+def _poc_finished(session, event, payload):
+    session.execute(update(ResearchStep).where(
+        ResearchStep.arena_id == event.lab_id, ResearchStep.job_id == payload.get("job_id"))
+        .values(result="ok" if payload.get("state") == "succeeded" else "failed",
+                status=payload.get("exit_code")))
+
+
+def _linked(session, event, payload):
+    """Steps given their hypothesis after the fact: by an operator, or by the import
+    from older records (``basis`` says how)."""
+    for link in payload.get("links") or []:
+        row = find_hypothesis(session, event.lab_id, link.get("hypothesis_id"))
+        step = session.get(ResearchStep, link.get("step") or 0)
+        if row is not None and step is not None and step.arena_id == event.lab_id:
+            step.hypothesis_id, step.basis = row.id, link.get("basis") or "linked"
+    for link in payload.get("findings") or []:
+        row = find_hypothesis(session, event.lab_id, link.get("hypothesis_id"))
+        finding = session.get(Finding, link.get("finding_id") or "")
+        if row is not None and finding is not None and finding.arena_id == event.lab_id:
+            finding.hypothesis_id = row.id
 
 
 def _granted(session, event, payload):
@@ -209,6 +330,22 @@ HANDLERS = {
     ri.HYPOTHESIS_TESTED: _tested,
     ri.FINDING_EVENT: _finding,
     VERIFICATION_EVENT: _verification,
+    "http_request": _step("http", _http),
+    STORED_EVENT: _stored,
+    "agent_exec": _step("exec", _exec),
+    "browser_visit": _step("browser", lambda p: {
+        "method": "GET", "target": p.get("path"), "response_bytes": p.get("dom_bytes"),
+        "digest": p.get("dom_sha256")}),
+    "file_upload": _step("file", lambda p: {
+        "method": "upload", "target": p.get("path"), "digest": p.get("digest")}),
+    "file_download": _step("file", lambda p: {
+        "method": "download", "target": p.get("path"), "digest": p.get("digest")}),
+    "poc_job_submitted": _step("poc", lambda p: {
+        "node": p.get("target_node"), "result": "running", "digest": p.get("input_digest"),
+        "job_id": p.get("job_id")}),
+    "poc_job_finished": _poc_finished,
+    FAILED_EVENT: _failed,
+    LINK_EVENT: _linked,
     bindings.BINDING_GRANT: _granted,
     bindings.BINDING_REVOKE: _binding_flag(revoked=1, paused=0),
     bindings.BINDING_PAUSE: _binding_flag(paused=1),

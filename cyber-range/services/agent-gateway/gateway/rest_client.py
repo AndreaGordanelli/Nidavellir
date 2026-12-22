@@ -257,10 +257,10 @@ class RestClient:
 
     def http_transactions(
         self, api_key: str, arena_id: str, limit: int | None = None,
-        offset: int = 0,
+        offset: int = 0, **filters,
     ) -> dict:
         query = urllib.parse.urlencode(
-            {k: v for k, v in (("limit", limit), ("offset", offset)) if v}
+            {k: v for k, v in {"limit": limit, "offset": offset, **filters}.items() if v}
         )
         suffix = f"?{query}" if query else ""
         return self._request(
@@ -381,7 +381,8 @@ class RestClient:
                        root_cause: dict | None = None,
                        causality: dict | None = None,
                        severity: str | None = None,
-                       writeup: dict | None = None) -> dict:
+                       writeup: dict | None = None,
+                       hypothesis_id: str | None = None) -> dict:
         body: dict = {"title": title}
         # Only send set fields; path/param/payload/oast_token are the optional
         # verification inputs that let the orchestrator ACTIVELY confirm a finding;
@@ -389,7 +390,8 @@ class RestClient:
         for key, val in (("cwe", cwe), ("node", node), ("evidence", evidence),
                          ("path", path), ("param", param), ("payload", payload),
                          ("oast_token", oast_token), ("poc", poc),
-                         ("variant_of", variant_of), ("severity", severity)):
+                         ("variant_of", variant_of), ("severity", severity),
+                         ("hypothesis_id", hypothesis_id)):
             if val:
                 body[key] = val
         if evidence_artifact_digests:

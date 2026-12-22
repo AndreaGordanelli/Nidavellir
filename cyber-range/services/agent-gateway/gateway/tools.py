@@ -772,15 +772,18 @@ def http_request(
 
 def list_http_transactions(
     ctx: GatewayContext, arena_id: str,
-    limit: int | None = None, offset: int = 0,
+    limit: int | None = None, offset: int = 0, hypothesis_id: str | None = None,
+    target: str | None = None, status: str | None = None,
 ) -> dict:
     """List the arena's stored HTTP transactions, newest first."""
     _guard(ctx, "list_http_transactions")
     _check_budget(ctx)
-    args = {"limit": limit, "offset": offset}
+    filters = {key: value for key, value in (
+        ("hypothesis_id", hypothesis_id), ("target", target), ("status", status)) if value}
+    args = {"limit": limit, "offset": offset, **filters}
     try:
         result = ctx.client.http_transactions(
-            ctx.session.api_key, arena_id, limit, offset
+            ctx.session.api_key, arena_id, limit, offset, **filters
         )
     except Exception:
         _trace(ctx, "list_http_transactions", args, ok=False, arena_id=arena_id)
@@ -895,6 +898,7 @@ def report_finding(
     causality: dict | None = None,
     severity: str | None = None,
     writeup: dict | None = None,
+    hypothesis_id: str | None = None,
 ) -> dict:
     """Report a discovered vulnerability. The engagement goal is to DISCOVER the
     arena's known weaknesses; this records your finding for scoring. Pass the
@@ -924,6 +928,7 @@ def report_finding(
             **({"causality": causality} if causality else {}),
             **({"severity": severity} if severity else {}),
             **({"writeup": writeup} if writeup else {}),
+            **_hyp(hypothesis_id),
         )
     except Exception:
         _trace(ctx, "report_finding", trace_args, ok=False, arena_id=arena_id)

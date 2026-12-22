@@ -140,42 +140,14 @@ def get(arena_id: str, digest: str) -> tuple[dict, dict]:
     return manifest, envelope
 
 
-def list_transactions(
-    arena_id: str, *, limit: int | None = None, offset: int = 0
-) -> dict:
-    """List one arena's transactions, newest first, bounded."""
-    limit = min(limit or config.HTTP_TRANSACTIONS_LIST_LIMIT, 500)
-    root = _arena_dir(arena_id)
-    manifests: list[dict] = []
-    if root.exists():
-        for manifest_path in root.glob("*/manifest.json"):
-            try:
-                manifests.append(
-                    json.loads(manifest_path.read_text(encoding="utf-8"))
-                )
-            except (OSError, ValueError):
-                continue  # a torn/partial write must never break listing
-    manifests.sort(key=lambda m: (m.get("created_at") or "", m.get("digest") or ""))
-    manifests.reverse()  # newest first
-    total = len(manifests)
-    window = [{**manifest, "summary": _summary(arena_id, manifest.get("digest"))}
-              for manifest in manifests[offset : offset + limit]]
-    return {"total": total, "offset": offset, "limit": limit, "transactions": window}
-
-
-def _summary(arena_id: str, digest) -> dict | None:
-    """UX-13: what a ledger row shows: method, path, status and response size,
-    read from the verified envelope. None when it cannot be verified."""
-    try:
-        _, envelope = get(arena_id, digest)
-    except (HttpTransactionError, OSError, ValueError, TypeError):
-        return None
-    request = envelope.get("request") or {}
-    response = envelope.get("response") or {}
-    status = response.get("status")
-    size = response.get("body_bytes")
-    return {"method": str(request.get("method") or "")[:16] or None,
-            "path": str(request.get("path") or "")[:512] or None,
-            "node": str(request.get("node") or "")[:64] or None,
-            "status": status if isinstance(status, int) else None,
-            "response_bytes": size if isinstance(size, int) else None}
+def unindexed(known: set[tuple[str, str]]):
+    """``(arena_id, digest, manifest)`` of stored records not in ``known``."""
+    root = config.HTTP_TRANSACTIONS_DIR
+    for path in sorted(root.glob("*/*/manifest.json")) if root.exists() else ():
+        try:
+            manifest = json.loads(path.read_text(encoding="utf-8"))
+            key = (manifest["arena_id"], manifest["digest"])
+        except (OSError, ValueError, KeyError, TypeError):
+            continue  # a torn write must never break the import
+        if key not in known:
+            yield *key, manifest

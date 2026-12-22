@@ -124,11 +124,17 @@ def import_arenas(session) -> dict:
 
 
 def prepare(session) -> dict | None:
-    """Fill the research tables if this version never did, and import once.
-    Returns the import's result when it ran."""
+    """Fill the research tables if this version never did, and import once: arenas
+    into campaigns, then older steps to their hypotheses. Returns what was imported."""
+    import step_backfill  # noqa: PLC0415 - reads this module's result
+
     Database.lock(session, "projection")
     state = session.get(ProjectionState, projection.NAME)
     first = state is None
     if first or state.version != projection.VERSION:
         projection.rebuild(session)
-    return import_arenas(session) if first else None
+    arenas = import_arenas(session) if first else None
+    steps = step_backfill.run_once(session)
+    if arenas is None and steps is None:
+        return None
+    return {**(arenas or {"joined": {}, "unassigned": []}), "steps": steps or {}}

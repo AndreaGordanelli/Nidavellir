@@ -157,12 +157,18 @@ def prepare_research(engine) -> list[str]:
     with Session(engine) as session:
         result = campaign_membership.prepare(session)
         session.commit()
-    if not result or not (result["joined"] or result["unassigned"]):
-        return []
-    return [f"research import: {len(result['joined'])} arenas joined "
-            f"{len(set(result['joined'].values()))} campaigns",
-            *(f"research import: arena {item['arena_id']} left unassigned ({item['reason']})"
-              for item in result["unassigned"])]
+    actions = []
+    if result and (result["joined"] or result["unassigned"]):
+        actions = [f"research import: {len(result['joined'])} arenas joined "
+                   f"{len(set(result['joined'].values()))} campaigns",
+                   *(f"research import: arena {item['arena_id']} left unassigned "
+                     f"({item['reason']})" for item in result["unassigned"])]
+    steps = (result or {}).get("steps") or {}
+    if any(steps.values()):
+        actions.append(f"step import: {steps['span']} linked by their call record, "
+                       f"{steps['probe_order']} by probe order, {steps['unrecorded']} without "
+                       f"a recorded hypothesis; {steps['stored']} stored transactions indexed")
+    return actions
 
 
 def schema_check_required(url: str, env=None) -> bool:

@@ -360,12 +360,16 @@ def build_server(cfg: GatewayConfig | None = None, context: GatewayContext | Non
         @mcp.tool()
         def list_http_transactions(
             arena_id: str, limit: int | None = None, offset: int = 0,
+            hypothesis_id: str | None = None, target: str | None = None,
+            status: str | None = None,
         ) -> dict:
-            """List this arena's stored HTTP transactions, newest first. Each
+            """List the HTTP requests sent in this arena, newest first. Each
             has a `digest` usable with get_http_transaction /
-            replay_http_transaction."""
+            replay_http_transaction. Filter by `hypothesis_id`, by `target`
+            (text in the path) or by `status` (a code such as 403, or 4xx)."""
             return tools.list_http_transactions(
-                ctx(), arena_id=arena_id, limit=limit, offset=offset
+                ctx(), arena_id=arena_id, limit=limit, offset=offset,
+                hypothesis_id=hypothesis_id, target=target, status=status,
             )
 
         @mcp.tool()
@@ -440,7 +444,8 @@ def build_server(cfg: GatewayConfig | None = None, context: GatewayContext | Non
                            root_cause: dict | None = None,
                            causality: dict | None = None,
                            severity: str | None = None,
-                           writeup: dict | None = None) -> dict:
+                           writeup: dict | None = None,
+                           hypothesis_id: str | None = None) -> dict:
             """Report a discovered vulnerability (the engagement goal). Include the
             `cwe` (e.g. 'CWE-89') and `node` so it can be scored. To have the finding
             PROVEN (not just claimed), also pass the verification inputs: `path` +
@@ -456,6 +461,7 @@ def build_server(cfg: GatewayConfig | None = None, context: GatewayContext | Non
             must carry trace, fixed_build_control {kind: fixed_build|guard_toggle,
             build} and toggle {control}, each with a summary and the
             evidence_digest (+ arena_id when it lives in another arena).
+            Pass `hypothesis_id`, the hypothesis this finding answers.
             Optionally rate `severity`: critical, high, medium, low or info (your
             assessment, shown to the operator; it never affects scoring).
             Pass `writeup`, the structured report (see update_finding_writeup
@@ -467,7 +473,7 @@ def build_server(cfg: GatewayConfig | None = None, context: GatewayContext | Non
                 evidence_artifact_digests=evidence_artifact_digests,
                 transaction_digests=transaction_digests, variant_of=variant_of,
                 root_cause=root_cause, causality=causality, severity=severity,
-                writeup=writeup,
+                writeup=writeup, hypothesis_id=hypothesis_id,
             )
 
         @mcp.tool(description=(

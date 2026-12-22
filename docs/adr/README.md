@@ -41,6 +41,7 @@ contributors understand the reasoning instead of re-litigating it.
 | [0019](0019-forge-design-system.md) | Forge design system and console shell | Accepted (supersedes ADR-0017 visual paragraph) |
 | [0020](0020-copilot-chats-lookups-proposals.md) | Copilot chats, read-only lookups and confirmed proposals | Accepted |
 | [0021](0021-campaign-owns-research.md) | A campaign owns the research of its arenas | Accepted |
+| [0022](0022-linked-steps.md) | Every action is a step linked to its hypothesis | Accepted |
 
 > **Product framing:** the 2026-06-13 pivot established the bring-your-own-agent
 > arena. The 2026-08-10 reorganization (ADR-0012) makes the GUI-driven

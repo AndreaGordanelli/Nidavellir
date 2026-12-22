@@ -3751,10 +3751,11 @@ def console_http_request_groups(instance_id):
 
 @app.route("/api/arenas/<instance_id>/http/transactions", methods=["GET"])
 def http_transactions_proxy(instance_id):
-    """Stored HTTP transactions for this arena, newest first."""
+    """Requests sent in this arena, newest first."""
     params = {
         key: request.args[key]
-        for key in ("limit", "offset")
+        for key in ("limit", "offset", "actor", "actor_kind", "hypothesis_id", "unlinked", "node",
+                    "method", "target", "result", "status", "since", "until")
         if key in request.args
     }
     query = f"?{urlencode(params)}" if params else ""

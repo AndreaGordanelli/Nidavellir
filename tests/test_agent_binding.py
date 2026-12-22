@@ -349,7 +349,9 @@ def test_http_transactions_persist_list_and_survive_destroy(
     )
     assert again.status_code == 200
     assert again.json()["transaction_digest"] == digest
-    assert agent.get("/arenas/bind-http-tx/http/transactions").json()["total"] == 1
+    # RE-02: the ledger lists what was sent, so a repeat is a row with the same digest.
+    rows = agent.get("/arenas/bind-http-tx/http/transactions").json()["transactions"]
+    assert [row["digest"] for row in rows] == [digest, digest]
 
     operator.db.update_deployment("bind-http-tx", status="destroying", actor="test")
     operator.db.update_deployment("bind-http-tx", status="destroyed", actor="test")

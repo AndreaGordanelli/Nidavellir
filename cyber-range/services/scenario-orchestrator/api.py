@@ -4,9 +4,8 @@ FastAPI REST Layer - Production Architecture (Redis/Celery)
 from fastapi import Depends, FastAPI, File, HTTPException, Query, Request, UploadFile, WebSocket
 from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
-from slowapi import Limiter, _rate_limit_exceeded_handler
+from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
-from slowapi.util import get_remote_address
 import logging
 import base64
 import asyncio
@@ -40,14 +39,16 @@ import dockerfile_synth
 import evidence_artifact
 import event_visibility
 import research_digest
+import projection
+import redaction
 import research_integrity
 import research_routes
 import research_scope
 import eval_export
 import eval_model_driver
 import generator
+import http_routes
 import http_transactions
-import http_comparisons
 import helper_jobs
 import image_check
 import images
@@ -88,6 +89,7 @@ from access import (
     require_binding as _require_binding,
     require_operator as _require_operator,
 )
+from ratelimit import RATE_LIMIT_EXEC, limiter
 from auth import (
     Principal,
     ensure_bootstrap_key,
@@ -135,13 +137,6 @@ except SchemaDriftError as e:
     sys.exit(1)
 ensure_bootstrap_key(db)
 
-# Rate limiting (SECURITY #7): caps how fast one client can burn worker slots
-# and cloud quota. Keyed by remote address until per-user quotas land (Phase 3).
-# Tests disable it via RATE_LIMIT_ENABLED=false.
-limiter = Limiter(
-    key_func=get_remote_address,
-    enabled=os.getenv("RATE_LIMIT_ENABLED", "true").lower() == "true",
-)
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 
@@ -195,8 +190,6 @@ async def request_context(request: Request, call_next):
 
 RATE_LIMIT_DEPLOY = os.getenv("RATE_LIMIT_DEPLOY", "10/minute")
 RATE_LIMIT_DESTROY = os.getenv("RATE_LIMIT_DESTROY", "30/minute")
-# Exec runs in an agent loop → more frequent than deploy/destroy.
-RATE_LIMIT_EXEC = os.getenv("RATE_LIMIT_EXEC", "120/minute")
 # Cap exec output returned over the API (the provider caps harder at source).
 EXEC_OUTPUT_CAP = 16384
 # Setup-step output persisted in the `setup_step` event (the configurator console).
@@ -2530,7 +2523,7 @@ def create_poc_job(
             {
                 "job_id": job["id"], "input_digest": input_digest,
                 "target_node": req.target_node, "file_digests": [f["sha256"] for f in payload["files"]],
-                "limits": limits,
+                "limits": limits, "hypothesis_id": req.hypothesis_id,
             }, actor=principal.name,
         )
     if job["state"] == "queued":
@@ -2718,6 +2711,8 @@ def browser_visit(
     except NotImplementedError as exc:
         raise HTTPException(status_code=501, detail=str(exc)) from exc
     if not result.get("success"):
+        _record_failed_action(instance_id, principal, "browser", node=req.node, target=req.path,
+                              hypothesis_id=req.hypothesis_id, error=result.get("error"))
         raise HTTPException(status_code=502, detail=result.get("error", "browser failed"))
     db.record_event(
         instance_id,
@@ -2728,7 +2723,7 @@ def browser_visit(
             "param_names": sorted(req.params),
             "wait_ms": req.wait_ms,
             "dom_bytes": result.get("dom_bytes"),
-            "dom_sha256": result.get("dom_sha256"),
+            "dom_sha256": result.get("dom_sha256"), "hypothesis_id": req.hypothesis_id,
         },
         actor=principal.name,
     )
@@ -2751,12 +2746,22 @@ def arena_http_request(
     record = _active_arena_or_error(instance_id)
     _require_binding(principal, instance_id, bindings.CAP_EXEC)
     research_scope.probe_gate(principal, instance_id, req.hypothesis_id, "http_request")
-    return _execute_and_record_http(record, req, principal)
+    return _execute_and_record_http(record, req, principal, hypothesis_id=req.hypothesis_id)
+
+
+def _record_failed_action(instance_id: str, principal: Principal, tool: str, *, node: str,
+                          target: str, hypothesis_id: str | None, error: str | None,
+                          method: str | None = None) -> None:
+    """RE-02: an action that got no answer still spent a probe, so it is a step."""
+    db.record_event(instance_id, projection.FAILED_EVENT, {
+        "tool": tool, "node": node, "target": target[:512], "method": method,
+        "hypothesis_id": hypothesis_id, "error": redaction.redact(str(error or "failed"))[:512]},
+        actor=principal.name)
 
 
 def _execute_and_record_http(
     record: dict, req: HttpRequestRequest, principal: Principal,
-    *, replay_of: str | None = None,
+    *, replay_of: str | None = None, hypothesis_id: str | None = None,
 ) -> dict:
     """Drive one gated HTTP transaction end-to-end: execute against the
     resolved target, persist the content-addressed record, and emit the
@@ -2767,6 +2772,9 @@ def _execute_and_record_http(
     except NotImplementedError as exc:
         raise HTTPException(status_code=501, detail=str(exc)) from exc
     if not result.get("success"):
+        _record_failed_action(instance_id, principal, "http", node=req.node, target=req.path,
+                              method=req.method.upper(), hypothesis_id=hypothesis_id,
+                              error=result.get("error"))
         raise HTTPException(status_code=502, detail=result.get("error", "http request failed"))
     request_view = {
         "node": req.node,
@@ -2809,6 +2817,7 @@ def _execute_and_record_http(
         "truncated": result.get("truncated"),
         "elapsed_ms": result.get("elapsed_ms"),
         "transaction_digest": transaction["digest"],
+        "hypothesis_id": hypothesis_id,
     }
     if replay_of:
         event_payload["replay_of"] = replay_of
@@ -2823,121 +2832,6 @@ def _execute_and_record_http(
     if replay_of:
         response["replay_of"] = replay_of
     return response
-
-
-def _arena_record_or_404(instance_id: str) -> dict:
-    """Fetch a deployment record without requiring it to be active — read-only
-    research records (transactions, evidence) stay reviewable after destroy."""
-    record = db.get_deployment(instance_id)
-    if not record:
-        raise HTTPException(status_code=404, detail="Arena not found")
-    return record
-
-
-def _http_transaction_or_404(instance_id: str, digest: str):
-    try:
-        return http_transactions.get(instance_id, digest)
-    except http_transactions.HttpTransactionError as exc:
-        detail = str(exc)
-        if "digest" in detail and "invalid" in detail:
-            raise HTTPException(status_code=422, detail=detail) from exc
-        raise HTTPException(status_code=404, detail=detail) from exc
-
-
-@app.get("/arenas/{instance_id}/http/transactions")
-@limiter.limit(RATE_LIMIT_EXEC)
-def list_arena_http_transactions(
-    request: Request,
-    instance_id: str,
-    limit: int = Query(default=None, ge=1, le=500),
-    offset: int = Query(default=0, ge=0),
-    principal: Principal = Depends(require_principal),
-):
-    """List one arena's stored HTTP transactions, newest first (bounded)."""
-    _arena_record_or_404(instance_id)
-    _require_binding(principal, instance_id, bindings.CAP_EXEC)
-    return http_transactions.list_transactions(
-        instance_id, limit=limit, offset=offset
-    )
-
-
-@app.get("/arenas/{instance_id}/http/transactions/{digest}")
-@limiter.limit(RATE_LIMIT_EXEC)
-def get_arena_http_transaction(
-    request: Request,
-    instance_id: str,
-    digest: str,
-    principal: Principal = Depends(require_principal),
-):
-    """Retrieve one stored HTTP transaction envelope by digest."""
-    _arena_record_or_404(instance_id)
-    _require_binding(principal, instance_id, bindings.CAP_EXEC)
-    manifest, envelope = _comparison_transaction(instance_id, digest, principal)
-    return {"manifest": manifest, "transaction": envelope}
-
-
-def _comparison_transaction(instance_id: str, digest: str, principal: Principal):
-    stored = _http_transaction_or_404(instance_id, digest)
-    if (principal.role == "agent" and stored[0].get("actor") != principal.name
-            and not db.has_http_capture(instance_id, principal.name, digest)):
-        raise HTTPException(status_code=403, detail="Agent comparison and credential reuse require its own captured transaction")
-    return stored
-
-
-@app.get("/arenas/{instance_id}/http/transactions/{digest}/preview")
-def preview_http_transaction(instance_id: str, digest: str,
-                             principal: Principal = Depends(require_principal)):
-    _arena_record_or_404(instance_id)
-    _require_binding(principal, instance_id, bindings.CAP_EXEC)
-    return http_comparisons.view(*_comparison_transaction(instance_id, digest, principal))
-
-
-@app.get("/arenas/{instance_id}/http/comparison")
-def compare_http_transactions(instance_id: str, left: str = Query(max_length=71),
-                              right: str = Query(max_length=71),
-                              principal: Principal = Depends(require_principal)):
-    _arena_record_or_404(instance_id)
-    _require_binding(principal, instance_id, bindings.CAP_EXEC)
-    return http_comparisons.compare(_comparison_transaction(instance_id, left, principal),
-                                    _comparison_transaction(instance_id, right, principal))
-
-
-class ComparedTransaction(BaseModel):
-    digest: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
-    label: str = Field(min_length=1, max_length=80)
-
-
-class HttpRequestGroup(BaseModel):
-    name: str = Field(min_length=1, max_length=120)
-    notes: str = Field(default="", max_length=2000)
-    left: ComparedTransaction
-    right: ComparedTransaction
-
-
-@app.post("/arenas/{instance_id}/http/request-groups")
-def save_http_request_group(instance_id: str, req: HttpRequestGroup,
-                            principal: Principal = Depends(require_principal)):
-    """Save an immutable named A/B group; transaction bodies/credentials stay in their store."""
-    _require_operator(principal)
-    _arena_record_or_404(instance_id)
-    for item in (req.left, req.right):
-        _http_transaction_or_404(instance_id, item.digest)
-    if req.left.digest == req.right.digest:
-        raise HTTPException(status_code=422, detail="Choose two distinct transactions")
-    group = {"group_id": uuid.uuid4().hex, **req.model_dump()}
-    db.record_event(instance_id, "http_request_group", group, actor=principal.name)
-    return group
-
-
-@app.get("/arenas/{instance_id}/http/request-groups")
-def list_http_request_groups(instance_id: str, before: int | None = Query(default=None, ge=1),
-                             limit: int = Query(default=25, ge=1, le=100),
-                             principal: Principal = Depends(require_principal)):
-    _require_operator(principal)
-    _arena_record_or_404(instance_id)
-    events = db.list_events(instance_id, limit=limit + 1, types=("http_request_group",), before_id=before)
-    return {"groups": [event["payload"] for event in events[:limit]],
-            "next_before": events[limit - 1]["id"] if len(events) > limit else None}
 
 
 class HttpReplayRequest(BaseModel):
@@ -3021,7 +2915,7 @@ def replay_arena_http_transaction(
     record = _active_arena_or_error(instance_id)
     _require_binding(principal, instance_id, bindings.CAP_EXEC)
     research_scope.probe_gate(principal, instance_id, req.hypothesis_id, "http_replay")
-    _, stored = _comparison_transaction(instance_id, digest, principal)
+    _, stored = http_routes.readable_transaction(instance_id, digest, principal)
     sreq = stored.get("request") or {}
     merged_headers = {key.lower(): (key, value)
                       for group in (sreq.get("headers") or {}, req.headers or {})
@@ -3035,7 +2929,7 @@ def replay_arena_http_transaction(
         "body": req.body if req.body is not None else sreq.get("body"),
     }
     if req.credential_source_digest:
-        _, source = _comparison_transaction(instance_id, req.credential_source_digest, principal)
+        _, source = http_routes.readable_transaction(instance_id, req.credential_source_digest, principal)
         source_headers = {key.lower(): (key, value) for key, value in (source.get("request", {}).get("headers") or {}).items()}
         selected = {name.lower() for name in req.credential_header_names}
         if not selected <= source_headers.keys():
@@ -3048,7 +2942,8 @@ def replay_arena_http_transaction(
     except ValidationError as exc:
         messages = [item["msg"] for item in exc.errors(include_input=False, include_context=False, include_url=False)]
         raise HTTPException(status_code=422, detail="Invalid replay: " + "; ".join(messages)) from exc
-    return _execute_and_record_http(record, effective, principal, replay_of=digest)
+    return _execute_and_record_http(record, effective, principal, replay_of=digest,
+                                    hypothesis_id=req.hypothesis_id)
 
 
 @app.post("/arenas/{instance_id}/files/upload")
@@ -3084,7 +2979,8 @@ def upload_arena_file(
     db.record_event(
         instance_id,
         "file_upload",
-        {"node": node, "path": path, "bytes": len(content), "digest": digest},
+        {"node": node, "path": path, "bytes": len(content), "digest": digest,
+         "hypothesis_id": None},
         actor=principal.name,
     )
     return {"uploaded": True, "node": node, "digest": digest, **result}
@@ -3124,6 +3020,7 @@ def download_arena_file(
         {
             "node": node, "path": path, "offset": req.offset,
             "returned_bytes": len(chunk), "file_bytes": len(content), "digest": digest,
+            "hypothesis_id": None,
         },
         actor=principal.name,
     )
@@ -3215,9 +3112,12 @@ def exec_in_arena(
         raise HTTPException(status_code=501, detail=str(e)) from e
 
     if not result.get("success"):
+        _record_failed_action(instance_id, principal, "exec", node=req.node, target=req.command,
+                              hypothesis_id=req.hypothesis_id, error=result.get("error"))
         raise HTTPException(
             status_code=502, detail=f"exec failed: {result.get('error', 'unknown error')}"
         )
+    output = json.dumps([result.get("stdout") or "", result.get("stderr") or ""])
 
     # Audit every command (also the defender stance's future feed).
     db.record_event(
@@ -3226,6 +3126,8 @@ def exec_in_arena(
             "node": req.node,
             "command": req.command[:512],
             "exit_code": result.get("exit_code"),
+            "output_sha256": "sha256:" + hashlib.sha256(output.encode()).hexdigest(),
+            "hypothesis_id": req.hypothesis_id,
             "actor": principal.name,
         },
         actor=principal.name,
@@ -6796,6 +6698,9 @@ class FindingRequest(BaseModel):
     # R3: trace / fixed-build control / toggle, each citing an immutable digest.
     # In a research-mode arena all three are needed before it can be confirmed.
     causality: research_integrity.Causality | None = None
+    # RE-02: the hypothesis this finding answers. Without it, the one its cited
+    # requests tested, or the one later closed with this finding.
+    hypothesis_id: str | None = Field(default=None, min_length=1, max_length=80)
     # UX-25: the reporter's structured write-up (writeup.py, schema
     # nidavellir.finding-writeup.v1). Shape-checked here; completeness is the
     # readiness checklist's job. Prose never verifies or scores a finding.
@@ -6891,6 +6796,7 @@ def _record_finding(instance_id, record, req: "FindingRequest", *, actor: str,
             "code": "root_cause_required",
             "message": "research mode is on: a finding states its root_cause "
                        "(invariant, owner_lifetime, source, sink, missing_check, oracle)"})
+    research_scope.require_known(instance_id, req.hypothesis_id)
     manifest = _arena_manifest(record)
     verdicts = db.finding_verdicts(arena_id=instance_id)
     claimed = {
@@ -6990,6 +6896,7 @@ def _record_finding(instance_id, record, req: "FindingRequest", *, actor: str,
             "variant_of": req.variant_of,
             "research_key": research_key or finding_id,
             "submission_digest": submission_digest,
+            "hypothesis_id": req.hypothesis_id,
     }
     if req.causality is not None:
         payload["causality"] = req.causality.model_dump(exclude_none=True)
@@ -8014,6 +7921,7 @@ def get_source_review_fix_link(session_id: str, link_id: str,
     return _source_review(lambda: source_review.fix_link(db, session_id, link_id))
 
 
+app.include_router(http_routes.router)
 app.include_router(research_routes.router)  # hypotheses, sweeps, dedup, campaigns
 
 if __name__ == "__main__":
