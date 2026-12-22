@@ -287,21 +287,6 @@ export type HttpTransaction = {
     truncated?: boolean;
   };
 };
-export type HttpTransactionManifest = {
-  digest: string;
-  created_at: string;
-  replay_of: string | null;
-  bytes: number;
-  actor: string | null;
-  elapsed_ms: number | null;
-  summary?: {
-    method: string | null;
-    path: string | null;
-    node: string | null;
-    status: number | null;
-    response_bytes: number | null;
-  } | null;
-};
 export type ActivityData = {
   findings: {
     id: string;
@@ -675,6 +660,9 @@ export type ResearchStep = {
   node: string | null;
   method: string | null;
   target: string | null;
+  route: string | null;
+  /** Whom the operator sent it as; null for the sender's own credentials. */
+  account: string | null;
   result: "ok" | "failed" | "running";
   status: number | null;
   response_bytes: number | null;

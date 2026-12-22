@@ -710,11 +710,22 @@
   font-weight: 500;
 }
 
-@media (max-width: 1100px) {
+@media (max-width: 1240px) {
   .tbtn-text,
   .tbtn kbd,
   .topbar .assistant-launcher-label {
     display: none;
+  }
+}
+@media (max-width: 960px) {
+  .topbar {
+    padding: 0 var(--s3);
+  }
+  .top-actions {
+    gap: 4px;
+  }
+  .spaces a {
+    padding: 0 var(--s3);
   }
 }
 @media (max-width: 860px) {

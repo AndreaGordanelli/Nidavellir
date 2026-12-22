@@ -1353,24 +1353,6 @@ summary:focus-visible {
   color: var(--muted);
   font-size: 10px;
 }
-.http-work-grid {
-  display: grid;
-  grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr);
-  gap: 18px;
-  align-items: start;
-}
-.http-detail-panel {
-  grid-column: 1 / -1;
-}
-.http-intro {
-  margin: 0 22px 18px;
-  color: var(--muted);
-  font-size: 12px;
-  line-height: 1.55;
-}
-.http-open {
-  margin: 0 22px 22px;
-}
 .http-form {
   display: grid;
   gap: 14px;
@@ -1421,52 +1403,6 @@ summary:focus-visible {
   gap: 9px;
   flex-wrap: wrap;
 }
-.http-transaction-list {
-  margin: 0 22px 16px;
-}
-.http-transaction {
-  display: grid;
-  gap: 8px;
-  padding: 15px 0;
-  border-bottom: 1px solid var(--line-soft);
-}
-.http-transaction:first-child {
-  padding-top: 0;
-}
-.http-transaction > div:first-child {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-.http-transaction strong {
-  min-width: 0;
-  overflow-wrap: anywhere;
-  color: var(--ink);
-  font-size: 12px;
-}
-.http-transaction small {
-  color: var(--muted);
-  font-size: 10px;
-  overflow-wrap: anywhere;
-}
-.http-transaction code,
-.http-detail code {
-  color: var(--muted);
-  font-size: 10px;
-  overflow-wrap: anywhere;
-}
-.http-row-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 7px;
-}
-.http-row-actions .button {
-  min-height: 30px;
-  padding: 5px 9px;
-  font-size: 10px;
-}
 .http-pagination {
   display: flex;
   align-items: center;
@@ -1489,50 +1425,10 @@ summary:focus-visible {
   cursor: default;
   opacity: 0.6;
 }
-.http-detail {
-  margin: 0 22px 22px;
-}
-.http-detail-head {
-  display: flex;
-  justify-content: space-between;
-  gap: 10px;
-  align-items: baseline;
-  flex-wrap: wrap;
-  padding-bottom: 12px;
-}
-.http-detail-head strong {
-  color: var(--ink);
-  font-size: 13px;
-  overflow-wrap: anywhere;
-}
 .http-detail-columns {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 12px;
-}
-.http-detail h3 {
-  margin: 0 0 9px;
-  color: var(--muted);
-  font-size: 11px;
-  text-transform: uppercase;
-  letter-spacing: 0.09em;
-}
-.http-detail pre {
-  max-height: 330px;
-  min-height: 160px;
-  overflow: auto;
-  margin: 0;
-  padding: 13px;
-  border: 1px solid var(--line);
-  background: var(--surface-soft);
-  color: var(--ink);
-  font-size: 11px;
-  line-height: 1.5;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-.http-detail .panel-foot {
-  margin: 15px 0 0;
 }
 .registry-tabs {
   display: flex;
@@ -4626,12 +4522,6 @@ summary:focus-visible {
   text-align: left;
   overflow-wrap: anywhere;
   white-space: normal;
-}
-.http-identity {
-  border: 1px solid var(--line);
-  display: grid;
-  gap: 12px;
-  min-width: 0;
 }
 @media (max-width: 640px) {
   .http-comparison-select {

@@ -1,176 +1,203 @@
+// RE-11: the HTTP tool, on the frame every tool shares (RE-10).
 import { useEffect, useRef, useState } from "react";
-import "./http-panes.css";
 import type React from "react";
-import { MapTargetNotice, useMapTarget } from "./target";
+import { getJson, postJson } from "../api";
+import { useBoard } from "../shared/board";
+import type { ArenaData, HttpTransaction, ResearchStep } from "../types";
+import { Empty, ErrorState, Loading, useWorkspaceData } from "../ui";
+import { AccountList, SaveAccount, useAccounts } from "./http-accounts";
+import type { Accounts } from "./http-accounts";
 import { HttpComparisonWorkbench } from "./http-comparison";
-import type {
-  ArenaData,
-  HttpTransaction,
-  HttpTransactionManifest,
-} from "../types";
+import { HttpDetail } from "./http-detail";
+import "./http-panes.css";
+import { MapTargetNotice, useMapTarget } from "./target";
 import {
-  useWorkspaceData,
-  formatObserved,
-  Panel,
-  Empty,
-  Loading,
-  ErrorState,
-} from "../ui";
+  FilterRow,
+  filterQuery,
+  HypothesisBar,
+  NO_FILTERS,
+  OperationActions,
+  OperationLog,
+  PAGE,
+  RouteList,
+  useHypotheses,
+} from "./tool-frame";
+import type { Filters } from "./tool-frame";
 
 type Pane = "request" | "compare" | "detail";
 const PANES: { id: Pane; label: string }[] = [
-  { id: "request", label: "Request" },
-  { id: "compare", label: "Compare" },
   { id: "detail", label: "Detail" },
+  { id: "request", label: "Send" },
+  { id: "compare", label: "Compare" },
 ];
+const METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"];
+/** "" keeps whoever the original was sent as. */
+const KEEP = "";
+const NOBODY = "-";
 
-function formatBytes(value: number) {
-  return value < 1024
-    ? `${value} B`
-    : value < 1024 * 1024
-      ? `${(value / 1024).toFixed(1)} KB`
-      : `${(value / 1024 / 1024).toFixed(1)} MB`;
+type Draft = {
+  node: string;
+  method: string;
+  path: string;
+  params: string;
+  headers: string;
+  body: string;
+  account: string;
+  control: string;
+  original: HttpTransaction | null;
+};
+type Sent = {
+  transaction_digest: string;
+  status: number;
+  account: string | null;
+};
+const sender = (step: ResearchStep) => step.account || step.actor;
+
+const param = (name: string) =>
+  new URLSearchParams(window.location.search).get(name) || "";
+function setParams(values: Record<string, string>) {
+  const url = new URL(window.location.href);
+  for (const [key, value] of Object.entries(values))
+    if (value) url.searchParams.set(key, value);
+    else url.searchParams.delete(key);
+  history.replaceState(history.state, "", url);
 }
 
 export function HttpWorkbench({ arena }: { arena: ArenaData }) {
   const id = encodeURIComponent(arena.id);
-  const [offset, setOffset] = useState(0);
-  const { value, error, loading, refresh } = useWorkspaceData<{
-    total: number;
-    transactions: HttpTransactionManifest[];
-  }>(`/api/arenas/${id}/http/transactions?limit=25&offset=${offset}`);
   const targets = arena.nodes.filter((node) => node.web_capable);
   const editable = arena.state === "active";
+  const { board } = useBoard();
+  const agents =
+    board?.arenas
+      .find((item) => item.id === arena.id)
+      ?.agents.map((item) => item.name) ?? [];
+  const hypotheses = useHypotheses(arena.id);
+  const accounts = useAccounts(arena.id);
   const mapTarget = useMapTarget(targets.map((target) => target.name));
-  const [node, setNode] = useState(
-    mapTarget.accepted || targets[0]?.name || "",
-  );
-  const [method, setMethod] = useState("GET");
-  const [path, setPath] = useState("/");
-  const [params, setParams] = useState("");
-  const [headers, setHeaders] = useState("");
-  const [body, setBody] = useState("");
-  const [pair, setPairState] = useState<{ left: string; right: string }>(() => {
-    const params = new URLSearchParams(window.location.search);
-    return { left: params.get("a") || "", right: params.get("b") || "" };
-  });
-  // The A/B selection lives in the URL with the pane, so reload and back
-  // restore the comparison, not just the tab.
-  const setPair = (next: { left: string; right: string }) => {
-    setPairState(next);
-    const url = new URL(window.location.href);
-    for (const [key, value] of [
-      ["a", next.left],
-      ["b", next.right],
-    ] as const)
-      if (value) url.searchParams.set(key, value);
-      else url.searchParams.delete(key);
-    history.replaceState(history.state, "", url);
+
+  const [now, setNow] = useState(() => Date.now());
+  const [filters, setFiltersState] = useState<Filters>(NO_FILTERS);
+  const [since, setSince] = useState(() => Date.now());
+  const [byRoute, setByRoute] = useState(false);
+  const [offset, setOffset] = useState(0);
+  const setFilters = (next: Filters) => {
+    setFiltersState(next);
+    setSince(Date.now());
+    setOffset(0);
   };
-  const [credentialSource, setCredentialSource] = useState("");
-  const [credentialHeaders, setCredentialHeaders] = useState("Authorization");
-  const [inheritedHeaders, setInheritedHeaders] = useState<string[]>([]);
-  const [replayOf, setReplayOf] = useState<string | null>(null);
+  const query = filterQuery(filters, since);
+  const log = useWorkspaceData<{ total: number; transactions: ResearchStep[] }>(
+    `/api/arenas/${id}/http/transactions?${query}&limit=${PAGE}&offset=${offset}`,
+  );
+  // The newest page follows the arena; older pages stay still while being read.
+  const refreshLog = useRef(log.refresh);
+  refreshLog.current = log.refresh;
+  useEffect(() => {
+    if (offset || !editable) return;
+    const timer = window.setInterval(() => {
+      setNow(Date.now());
+      if (!document.hidden) refreshLog.current();
+    }, 4000);
+    return () => window.clearInterval(timer);
+  }, [offset, editable]);
+
+  const [step, setStep] = useState<ResearchStep | null>(null);
   const [detail, setDetail] = useState<HttpTransaction | null>(null);
   const [detailError, setDetailError] = useState("");
-  const [message, setMessage] = useState("");
-  const [pending, setPending] = useState(false);
-  const [formOpen, setFormOpen] = useState(editable && targets.length > 0);
+  const [comparing, setComparing] = useState<ResearchStep | null>(null);
+  const [pair, setPairState] = useState({
+    left: param("a"),
+    right: param("b"),
+  });
+  const [names, setNames] = useState({ left: "", right: "" });
+  const setPair = (
+    next: { left: string; right: string },
+    who = { left: "", right: "" },
+  ) => {
+    setPairState(next);
+    setNames(who);
+    setParams({ a: next.left, b: next.right });
+  };
+  const [draft, setDraft] = useState<Draft>(() => blank());
+  const [notice, setNotice] = useState("");
   const [pane, setPaneState] = useState<Pane>(() => {
-    const requested = new URLSearchParams(window.location.search).get("pane");
-    return PANES.some((item) => item.id === requested)
-      ? (requested as Pane)
-      : new URLSearchParams(window.location.search).get("digest")
+    const asked = param("pane");
+    return PANES.some((item) => item.id === asked)
+      ? (asked as Pane)
+      : param("digest") || !editable || !targets.length
         ? "detail"
         : "request";
   });
   const setPane = (next: Pane) => {
     setPaneState(next);
-    const url = new URL(window.location.href);
-    url.searchParams.set("pane", next);
-    history.replaceState(history.state, "", url);
+    setParams({ pane: next });
   };
-  const formRef = useRef<HTMLFormElement>(null);
 
-  async function inspect(
-    digest: string,
-    prepareReplay = false,
-    keepPane = false,
-  ) {
+  // The control that switched panes is hidden with its pane, so focus moves along.
+  const focusOn = (id: string) =>
+    window.setTimeout(() => document.getElementById(id)?.focus(), 0);
+
+  function blank(): Draft {
+    return {
+      node: mapTarget.accepted || targets[0]?.name || "",
+      method: "GET",
+      path: "/",
+      params: "",
+      headers: "",
+      body: "",
+      account: KEEP,
+      control: KEEP,
+      original: null,
+    };
+  }
+
+  // Only the newest choice may fill the pane, however slowly an older one answers.
+  const wanted = useRef(0);
+  async function open(next: ResearchStep, show = true) {
+    const mine = ++wanted.current;
+    setStep(next);
+    setDetail(null);
     setDetailError("");
-    if (prepareReplay) {
-      setPane("request");
-      setFormOpen(false);
-      setMessage("Preparing stored request…");
-    }
+    if (show) setPane("detail");
+    if (!next.digest) return;
+    setParams({ digest: next.digest });
     try {
-      const response = await fetch(
-        `/api/console/arenas/${id}/http/transactions/${encodeURIComponent(digest)}/preview`,
-        { credentials: "same-origin", headers: { Accept: "application/json" } },
+      const data = await getJson<HttpTransaction>(
+        `/api/console/arenas/${id}/http/transactions/${encodeURIComponent(next.digest)}/preview`,
       );
-      if (response.redirected && new URL(response.url).pathname === "/login") {
-        window.location.assign(
-          `/login?next=${encodeURIComponent(window.location.pathname + window.location.search)}`,
+      if (mine === wanted.current) setDetail({ ...data, digest: next.digest });
+    } catch (reason) {
+      if (mine === wanted.current)
+        setDetailError(
+          reason instanceof Error ? reason.message : "Request unavailable",
         );
-        return;
-      }
-      const data = await response.json();
-      if (!response.ok)
-        throw new Error(
-          data.error || data.detail || `Inspection failed (${response.status})`,
-        );
-      const transaction = { ...data, digest } as HttpTransaction;
-      setDetail(transaction);
-      if (!prepareReplay && !keepPane) setPane("detail");
-      if (prepareReplay) {
-        const request = transaction.request;
-        mapTarget.clear();
-        setNode(request.node || targets[0]?.name || "");
-        setMethod(request.method || "GET");
-        setPath(request.path || "/");
-        setParams(new URLSearchParams(request.params || {}).toString());
-        setHeaders(
-          Object.entries(request.headers || {})
-            .map(([key, value]) => `${key}: ${value}`)
-            .join("\n"),
-        );
-        setBody(request.body || "");
-        setInheritedHeaders(request.withheld_headers || []);
-        setCredentialSource("");
-        setReplayOf(digest);
-        setFormOpen(true);
-        setMessage("Stored request ready. Review edits before sending.");
-        window.setTimeout(
-          () =>
-            formRef.current?.scrollIntoView({
-              behavior: "smooth",
-              block: "start",
-            }),
-          0,
-        );
-      }
+    }
+  }
+  async function openDigest(digest: string, show = true) {
+    try {
+      const page = await getJson<{ transactions: ResearchStep[] }>(
+        `/api/arenas/${id}/http/transactions?digest=${encodeURIComponent(digest)}&limit=1`,
+      );
+      if (page.transactions[0]) await open(page.transactions[0], show);
+      else setDetailError("This arena has no request with that digest.");
     } catch (reason) {
       setDetailError(
-        reason instanceof Error ? reason.message : "Transaction unavailable",
+        reason instanceof Error ? reason.message : "Request unavailable",
       );
     }
   }
-
   useEffect(() => {
-    const requested = new URLSearchParams(window.location.search).get("digest");
-    if (requested) void inspect(requested);
-    // In-console navigation (search, palette, back/forward) to this same tab
-    // with another ?digest= or ?pane= applies it without remounting.
-    let lastDigest = requested;
+    let last = param("digest");
+    if (last) void openDigest(last, !param("pane"));
+    // Search, palette and back/forward reach this tab without remounting it.
     const onNavigate = () => {
-      const params = new URLSearchParams(window.location.search);
-      const digest = params.get("digest");
-      const nextPane = params.get("pane");
-      if (PANES.some((item) => item.id === nextPane))
-        setPaneState(nextPane as Pane);
-      if (digest && digest !== lastDigest) {
-        lastDigest = digest;
-        void inspect(digest, false, Boolean(nextPane));
+      const asked = param("pane");
+      if (PANES.some((item) => item.id === asked)) setPaneState(asked as Pane);
+      const digest = param("digest");
+      if (digest && digest !== last) {
+        last = digest;
+        void openDigest(digest, !asked);
       }
     };
     window.addEventListener("popstate", onNavigate);
@@ -178,526 +205,542 @@ export function HttpWorkbench({ arena }: { arena: ArenaData }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id]);
 
-  async function submit(event: React.FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (pending) return;
-    setMessage("");
-    if (!node) {
-      setMessage("Choose a web-capable target node.");
-      return;
-    }
-    if (!path.startsWith("/") || path.startsWith("//") || /[?#]/.test(path)) {
-      setMessage(
-        "Use an arena-relative path without a query or fragment. Put query values in Params.",
+  function takeOver() {
+    if (!detail || !step) return;
+    const { request } = detail;
+    setDraft({
+      node: request.node || targets[0]?.name || "",
+      method: request.method || "GET",
+      path: request.path || "/",
+      params: new URLSearchParams(request.params || {}).toString(),
+      headers: Object.entries(request.headers || {})
+        .map(([key, value]) => `${key}: ${value}`)
+        .join("\n"),
+      body: request.body || "",
+      account: KEEP,
+      control: KEEP,
+      original: detail,
+    });
+    // Continue the agent's line of work unless another one was chosen.
+    if (!hypotheses.selected && step.hypothesis_id)
+      hypotheses.select(step.hypothesis_id);
+    setNotice("");
+    setPane("request");
+    focusOn("http-path");
+  }
+  function compare() {
+    if (!step?.digest) return;
+    if (!comparing) setComparing(step);
+    else {
+      setComparing(null);
+      if (comparing.id === step.id) return;
+      setPair(
+        { left: comparing.digest!, right: step.digest },
+        { left: sender(comparing), right: sender(step) },
       );
-      return;
-    }
-    const parsedHeaders: Record<string, string> = {};
-    for (const line of headers.split("\n")) {
-      if (!line.trim()) continue;
-      const separator = line.indexOf(":");
-      if (separator < 1) {
-        setMessage(`Invalid header: ${line}`);
-        return;
-      }
-      parsedHeaders[line.slice(0, separator).trim()] = line
-        .slice(separator + 1)
-        .trim();
-    }
-    setPending(true);
-    try {
-      const payload = {
-        node,
-        method,
-        path,
-        params: Object.fromEntries(new URLSearchParams(params)),
-        headers: parsedHeaders,
-        body: replayOf ? body : body || null,
-        ...(replayOf ? { replace_params: true } : {}),
-        ...(replayOf && credentialSource.trim()
-          ? {
-              credential_source_digest: credentialSource.trim(),
-              credential_header_names: credentialHeaders
-                .split(",")
-                .map((name) => name.trim())
-                .filter(Boolean),
-            }
-          : {}),
-      };
-      const endpoint = replayOf
-        ? `/api/arenas/${id}/http/transactions/${encodeURIComponent(replayOf)}/replay`
-        : `/api/arenas/${id}/http/request`;
-      const response = await fetch(endpoint, {
-        method: "POST",
-        credentials: "same-origin",
-        headers: {
-          "Content-Type": "application/json",
-          Accept: "application/json",
-          "X-CSRFToken":
-            document.querySelector<HTMLMetaElement>('meta[name="csrf-token"]')
-              ?.content || "",
-        },
-        body: JSON.stringify(payload),
-      });
-      if (response.redirected && new URL(response.url).pathname === "/login") {
-        window.location.assign(
-          `/login?next=${encodeURIComponent(window.location.pathname + window.location.search)}`,
-        );
-        return;
-      }
-      const result = await response.json();
-      if (!response.ok)
-        throw new Error(
-          typeof result.detail === "string"
-            ? result.detail
-            : result.error || `Request rejected (${response.status})`,
-        );
-      const compared = Boolean(replayOf && result.transaction_digest);
-      if (compared) {
-        setPair({ left: replayOf!, right: result.transaction_digest });
-        setPane("compare");
-      }
-      setReplayOf(null);
-      setFormOpen(false);
-      setMessage(`${method} ${path} → ${result.status}. Transaction recorded.`);
-      setOffset(0);
-      refresh();
-      if (result.transaction_digest)
-        await inspect(result.transaction_digest, false, compared);
-    } catch (reason) {
-      setMessage(reason instanceof Error ? reason.message : "Request failed");
-    } finally {
-      setPending(false);
+      setPane("compare");
+      focusOn("http-tab-compare");
     }
   }
+  async function sent(first: Sent, control: Sent | null) {
+    setOffset(0);
+    log.refresh();
+    hypotheses.refresh();
+    await openDigest(first.transaction_digest, !control);
+    focusOn(control ? "http-tab-compare" : "http-tab-detail");
+    if (control) {
+      setPair(
+        {
+          left: first.transaction_digest,
+          right: control.transaction_digest,
+        },
+        {
+          left: first.account || "the original sender",
+          right: control.account || "",
+        },
+      );
+      setPane("compare");
+    }
+  }
+  function changed(next: ResearchStep) {
+    setStep(next);
+    log.refresh();
+  }
 
+  const page = log.value;
   return (
-    <div className="http-work-grid http-panes">
-      <Panel
-        eyebrow="02 / LEDGER"
-        title="Recorded transactions"
-        className="http-ledger-panel"
-        aside={
-          <button type="button" className="subtle-link" onClick={refresh}>
-            Refresh ↻
-          </button>
-        }
-      >
-        {loading && !value ? (
-          <Loading />
-        ) : error && !value ? (
-          <ErrorState message={error} refresh={refresh} />
-        ) : value?.transactions.length ? (
-          <>
-            <div className="http-transaction-list">
-              {value.transactions.map((item) => (
-                <article key={item.digest} className="http-transaction">
-                  <div>
-                    <span className="tiny-tag">HTTP</span>
-                    <strong className="http-row-line">
-                      {item.summary?.method && item.summary.path
-                        ? `${item.summary.method} ${item.summary.path}`
-                        : "Transaction (summary unavailable)"}
-                    </strong>
-                    {item.summary?.status != null && (
-                      <span
-                        className={`http-status http-status-${String(item.summary.status)[0]}xx`}
-                      >
-                        {item.summary.status}
-                      </span>
-                    )}
-                  </div>
-                  <small>
-                    {item.summary?.node ? `${item.summary.node} · ` : ""}
-                    {item.summary?.response_bytes != null
-                      ? `${formatBytes(item.summary.response_bytes)} response`
-                      : `${item.bytes ?? "?"} stored bytes`}
-                    {item.elapsed_ms != null ? ` · ${item.elapsed_ms} ms` : ""}
-                    {" · "}
-                    {item.created_at
-                      ? formatObserved(item.created_at)
-                      : "Time unknown"}
-                  </small>
-                  <code>{item.digest}</code>
-                  {item.replay_of && <small>Replay of {item.replay_of}</small>}
-                  <div className="http-row-actions">
-                    <button
-                      type="button"
-                      className="button button-outline"
-                      onClick={() => void inspect(item.digest)}
-                    >
-                      Inspect
-                    </button>
-                    {editable && (
-                      <button
-                        type="button"
-                        className="button button-outline"
-                        onClick={() => void inspect(item.digest, true)}
-                      >
-                        Duplicate and edit
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      className="button button-outline"
-                      onClick={() => {
-                        if (pair.right) setPane("compare");
-                        setPair({ ...pair, left: item.digest });
-                      }}
-                    >
-                      Set A
-                    </button>
-                    <button
-                      type="button"
-                      className="button button-outline"
-                      onClick={() => {
-                        if (pair.left) setPane("compare");
-                        setPair({ ...pair, right: item.digest });
-                      }}
-                    >
-                      Set B
-                    </button>
-                    <a
-                      className="inline-action"
-                      href={`/console/arena/${id}?tab=findings&transaction=${encodeURIComponent(item.digest)}`}
-                    >
-                      Use in finding ↗
-                    </a>
-                  </div>
-                </article>
-              ))}
-            </div>
-            <div className="http-pagination">
+    <div className="tool-frame">
+      <HypothesisBar hypotheses={hypotheses} />
+      <div className="tool-columns">
+        <section className="tool-list" aria-label="HTTP requests">
+          <div className="tool-list-head">
+            <h2>Requests</h2>
+            <div className="segmented" role="group" aria-label="Show">
               <button
                 type="button"
-                disabled={offset === 0}
-                aria-describedby="http-page-why"
-                onClick={() => setOffset(Math.max(0, offset - 25))}
+                aria-pressed={!byRoute}
+                onClick={() => setByRoute(false)}
               >
-                ← Previous
+                One by one
               </button>
-              <span id="http-page-why">
-                {offset + 1}–{offset + value.transactions.length} of{" "}
-                {value.total}
-                {offset === 0 ? " · first page" : ""}
-                {offset + value.transactions.length >= value.total
-                  ? " · last page"
-                  : ""}
-              </span>
               <button
                 type="button"
-                disabled={offset + value.transactions.length >= value.total}
-                aria-describedby="http-page-why"
-                onClick={() => setOffset(offset + 25)}
+                aria-pressed={byRoute}
+                onClick={() => setByRoute(true)}
               >
-                Next →
+                By route
               </button>
             </div>
-          </>
-        ) : (
-          <Empty
-            title="No HTTP transactions"
-            detail="Recorded requests and replays will appear here with their immutable digests."
+          </div>
+          <FilterRow
+            filters={filters}
+            onChange={setFilters}
+            hypotheses={hypotheses}
+            agents={agents}
           />
-        )}
-      </Panel>
-      <div className="http-pane-area">
-        <div
-          className="http-pane-tabs"
-          role="tablist"
-          aria-label="HTTP tool panes"
-        >
-          {PANES.map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              role="tab"
-              id={`http-tab-${item.id}`}
-              aria-selected={pane === item.id}
-              aria-controls={`http-pane-${item.id}`}
-              className={pane === item.id ? "active" : ""}
-              onClick={() => setPane(item.id)}
-            >
-              {item.label}
-              {item.id === "compare" && pair.left && pair.right
-                ? " · A/B set"
-                : ""}
-            </button>
-          ))}
-        </div>
-        <div
-          role="tabpanel"
-          id="http-pane-request"
-          aria-labelledby="http-tab-request"
-          hidden={pane !== "request"}
-        >
-          <Panel
-            eyebrow="01 / DRIVE"
-            title="Arena HTTP request"
-            className="http-drive-panel"
-          >
-            <p className="http-intro">
-              Send to a target node inside this arena. The service scopes
-              access, records the response, and assigns an immutable digest.
+          {byRoute ? (
+            <RouteList
+              path={`/api/console/arenas/${id}/http/routes?${query}`}
+              now={now}
+              onOpen={(route) => {
+                setFilters({ ...filters, route });
+                setByRoute(false);
+              }}
+            />
+          ) : log.error && !page ? (
+            <ErrorState message={log.error} refresh={log.refresh} />
+          ) : !page ? (
+            <Loading />
+          ) : page.transactions.length ? (
+            <>
+              <OperationLog
+                steps={page.transactions}
+                selected={step?.id ?? null}
+                marked={comparing?.id ?? null}
+                now={now}
+                onOpen={(next) => void open(next)}
+              />
+              <div className="http-pagination">
+                <button
+                  type="button"
+                  disabled={offset === 0}
+                  onClick={() => setOffset(Math.max(0, offset - PAGE))}
+                >
+                  ← Newer
+                </button>
+                <span>
+                  {offset + 1}–{offset + page.transactions.length} of{" "}
+                  {page.total.toLocaleString("en")}
+                </span>
+                <button
+                  type="button"
+                  disabled={offset + page.transactions.length >= page.total}
+                  onClick={() => setOffset(offset + PAGE)}
+                >
+                  Older →
+                </button>
+              </div>
+            </>
+          ) : (
+            <p className="tool-empty">
+              {Object.values(filters).some(Boolean)
+                ? "No request matches these filters."
+                : "Nothing sent yet. Requests by you and by agents appear here."}
             </p>
-            {!editable ? (
-              <Empty
-                title="Archived transaction record"
-                detail="Requests and replays are unavailable after teardown. Stored transactions remain reviewable."
-              />
-            ) : !targets.length ? (
-              <Empty
-                title="No web-capable target"
-                detail="This arena has no declared target service for HTTP requests."
-              />
-            ) : (
-              <>
-                {!formOpen && (
-                  <button
-                    type="button"
-                    className="button button-gold http-open"
-                    onClick={() => {
-                      setFormOpen(true);
-                      setPane("request");
-                    }}
-                  >
-                    Send request ↗
-                  </button>
-                )}
-                {formOpen && (
-                  <form className="http-form" ref={formRef} onSubmit={submit}>
-                    <MapTargetNotice
-                      requested={mapTarget.requested}
-                      accepted={mapTarget.accepted}
-                      tool="HTTP"
-                    />
-                    {replayOf && (
-                      <p className="http-replay-note">
-                        Replaying {replayOf}. Edits create a linked copy; the
-                        original stays intact.
-                      </p>
-                    )}
-                    <div className="http-request-line">
-                      <label>
-                        Method
-                        <select
-                          value={method}
-                          onChange={(event) => setMethod(event.target.value)}
-                        >
-                          {[
-                            "GET",
-                            "POST",
-                            "PUT",
-                            "PATCH",
-                            "DELETE",
-                            "HEAD",
-                            "OPTIONS",
-                          ].map((item) => (
-                            <option key={item}>{item}</option>
-                          ))}
-                        </select>
-                      </label>
-                      <label>
-                        Path
-                        <input
-                          value={path}
-                          onChange={(event) => setPath(event.target.value)}
-                          required
-                          maxLength={2048}
-                          spellCheck={false}
-                          placeholder="/records/42"
-                        />
-                      </label>
-                    </div>
-                    <label>
-                      Target node
-                      <select
-                        value={node}
-                        onChange={(event) => {
-                          mapTarget.clear();
-                          setNode(event.target.value);
-                        }}
-                      >
-                        {targets.map((target) => (
-                          <option key={target.name} value={target.name}>
-                            {target.name}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                    <label>
-                      Params
-                      <input
-                        value={params}
-                        onChange={(event) => setParams(event.target.value)}
-                        spellCheck={false}
-                        placeholder="key=value&amp;page=2"
-                      />
-                    </label>
-                    <label>
-                      Headers
-                      <textarea
-                        aria-label="Request headers"
-                        value={headers}
-                        onChange={(event) => setHeaders(event.target.value)}
-                        rows={3}
-                        spellCheck={false}
-                        placeholder="X-Research-Token: value (one per line)"
-                      />
-                    </label>
-                    {replayOf && (
-                      <fieldset className="http-identity">
-                        <legend>Account for this replay</legend>
-                        <p>
-                          Stored headers are inherited server-side:{" "}
-                          {inheritedHeaders.join(", ") || "none withheld"}.
-                          Values stay out of this editor.
-                        </p>
-                        <label>
-                          Credential source transaction (optional)
-                          <input
-                            value={credentialSource}
-                            onChange={(event) =>
-                              setCredentialSource(event.target.value)
-                            }
-                            placeholder="sha256:… from this arena"
-                            maxLength={71}
-                          />
-                        </label>
-                        <label>
-                          Credential header names
-                          <input
-                            value={credentialHeaders}
-                            onChange={(event) =>
-                              setCredentialHeaders(event.target.value)
-                            }
-                            placeholder="Authorization, Cookie"
-                          />
-                        </label>
-                        <p>
-                          Leave the source empty to keep the original account.
-                          Override request IDs in Headers when the target
-                          requires unique IDs.
-                        </p>
-                      </fieldset>
-                    )}
-                    <label>
-                      Body
-                      <textarea
-                        aria-label="Request body"
-                        value={body}
-                        onChange={(event) => setBody(event.target.value)}
-                        rows={5}
-                        spellCheck={false}
-                        placeholder="Optional text body"
-                      />
-                    </label>
-                    <div className="http-form-actions">
-                      <button
-                        type="button"
-                        className="button button-outline"
-                        disabled={pending}
-                        onClick={() => {
-                          setFormOpen(false);
-                          setReplayOf(null);
-                        }}
-                      >
-                        Cancel
-                      </button>
-                      <button className="button button-gold" disabled={pending}>
-                        {pending
-                          ? "Sending…"
-                          : replayOf
-                            ? "Replay with edits ↗"
-                            : "Send and record ↗"}
-                      </button>
-                    </div>
-                  </form>
-                )}
-              </>
-            )}
-            {message && (
-              <p className="poc-message" role="status">
-                {message}
-              </p>
-            )}
-          </Panel>
-        </div>
-        <div
-          role="tabpanel"
-          id="http-pane-compare"
-          aria-labelledby="http-tab-compare"
-          hidden={pane !== "compare"}
-        >
-          <HttpComparisonWorkbench
-            arenaId={arena.id}
-            pair={pair}
-            onSelect={setPair}
-          />
-        </div>
-        <div
-          role="tabpanel"
-          id="http-pane-detail"
-          aria-labelledby="http-tab-detail"
-          hidden={pane !== "detail"}
-        >
-          <Panel
-            eyebrow="03 / INSPECT"
-            title="Transaction detail"
-            className="http-detail-panel"
+          )}
+        </section>
+        <section className="tool-work" aria-label="Selected request">
+          <div className="http-pane-tabs" role="tablist" aria-label="Panes">
+            {PANES.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                role="tab"
+                id={`http-tab-${item.id}`}
+                aria-selected={pane === item.id}
+                aria-controls={`http-pane-${item.id}`}
+                className={pane === item.id ? "active" : ""}
+                onClick={() => setPane(item.id)}
+              >
+                {item.label}
+              </button>
+            ))}
+          </div>
+          <div
+            role="tabpanel"
+            id="http-pane-detail"
+            aria-labelledby="http-tab-detail"
+            hidden={pane !== "detail"}
+            className="tool-pane"
           >
             {detailError && (
               <p className="form-error" role="alert">
                 {detailError}
               </p>
             )}
-            {detail ? (
-              <div className="http-detail">
-                <div className="http-detail-head">
-                  <strong>
-                    {detail.request.method} {detail.request.path}
-                  </strong>
-                  <code>{detail.digest}</code>
-                </div>
-                <p>
-                  Authentication header values are withheld.{" "}
-                  {detail.preview_clipped
-                    ? "Response preview clipped; use the retained transaction for full captured content."
-                    : ""}
-                </p>
-                <div className="http-detail-columns">
-                  <section>
-                    <h3>Request</h3>
-                    <pre>{JSON.stringify(detail.request, null, 2)}</pre>
-                  </section>
-                  <section>
-                    <h3>Response · {detail.response.status}</h3>
-                    <pre>{JSON.stringify(detail.response, null, 2)}</pre>
-                  </section>
-                </div>
-                <div className="panel-foot">
-                  <span>
-                    {detail.replay_of
-                      ? `Linked replay of ${detail.replay_of}`
-                      : "Original transaction"}
-                  </span>
-                  <a
-                    className="inline-action"
-                    href={`/console/arena/${id}?tab=findings&transaction=${encodeURIComponent(detail.digest)}`}
-                  >
-                    Use in finding ↗
-                  </a>
-                </div>
-              </div>
+            {step ? (
+              <>
+                <OperationActions
+                  arenaId={arena.id}
+                  step={step}
+                  hypotheses={hypotheses}
+                  comparing={comparing}
+                  onCompare={compare}
+                  onChanged={changed}
+                >
+                  {editable && targets.length > 0 && detail && (
+                    <button
+                      type="button"
+                      className="button button-gold"
+                      onClick={takeOver}
+                    >
+                      Edit and send
+                    </button>
+                  )}
+                </OperationActions>
+                {detail ? (
+                  <>
+                    <HttpDetail
+                      key={step.id}
+                      arenaId={arena.id}
+                      step={step}
+                      detail={detail}
+                    />
+                    <div className="tool-foot">
+                      {editable && (
+                        <SaveAccount
+                          key={detail.digest}
+                          accounts={accounts}
+                          digest={detail.digest}
+                        />
+                      )}
+                      {detail.replay_of && (
+                        <button
+                          type="button"
+                          className="link-button"
+                          onClick={() => {
+                            setPair({
+                              left: detail.replay_of!,
+                              right: detail.digest,
+                            });
+                            setPane("compare");
+                          }}
+                        >
+                          Compare with the original
+                        </button>
+                      )}
+                    </div>
+                  </>
+                ) : step.digest ? (
+                  !detailError && <Loading />
+                ) : (
+                  <Empty
+                    title={`${step.method} ${step.target}`}
+                    detail="The target gave no answer, so nothing was stored. The attempt still counts as a step."
+                  />
+                )}
+              </>
             ) : (
-              <Empty
-                title="Choose a transaction"
-                detail="Inspect the bounded request and response, or replay a stored request with edits."
-              />
+              !detailError && (
+                <Empty
+                  title="Choose a request"
+                  detail="Open any request in the list to read it, repeat it with changes, link it or send it to an agent."
+                />
+              )
             )}
-          </Panel>
-        </div>
+          </div>
+          <div
+            role="tabpanel"
+            id="http-pane-request"
+            aria-labelledby="http-tab-request"
+            hidden={pane !== "request"}
+            className="tool-pane"
+          >
+            {!editable ? (
+              <Empty
+                title="This arena is closed"
+                detail="Its requests stay readable. Sending needs an active arena."
+              />
+            ) : !targets.length ? (
+              <Empty
+                title="No web target"
+                detail="No node of this arena declares a web service."
+              />
+            ) : (
+              <>
+                <MapTargetNotice
+                  requested={mapTarget.requested}
+                  accepted={mapTarget.accepted}
+                  tool="HTTP"
+                />
+                <SendForm
+                  arenaId={id}
+                  draft={draft}
+                  setDraft={setDraft}
+                  onReset={() => setDraft(blank())}
+                  targets={targets.map((target) => target.name)}
+                  accounts={accounts}
+                  hypothesis={hypotheses.selected}
+                  closed={
+                    hypotheses.list.find(
+                      (item) => item.id === hypotheses.selected,
+                    )?.status === "tested"
+                  }
+                  notice={notice}
+                  setNotice={setNotice}
+                  onSent={sent}
+                />
+                <AccountList accounts={accounts} />
+              </>
+            )}
+          </div>
+          <div
+            role="tabpanel"
+            id="http-pane-compare"
+            aria-labelledby="http-tab-compare"
+            hidden={pane !== "compare"}
+            className="tool-pane"
+          >
+            <HttpComparisonWorkbench
+              arenaId={arena.id}
+              pair={pair}
+              names={names}
+              onSelect={setPair}
+            />
+          </div>
+        </section>
       </div>
     </div>
+  );
+}
+
+function SendForm({
+  arenaId,
+  draft,
+  setDraft,
+  onReset,
+  targets,
+  accounts,
+  hypothesis,
+  closed,
+  notice,
+  setNotice,
+  onSent,
+}: {
+  arenaId: string;
+  draft: Draft;
+  setDraft: (next: Draft) => void;
+  onReset: () => void;
+  targets: string[];
+  accounts: Accounts;
+  hypothesis: string;
+  closed: boolean;
+  notice: string;
+  setNotice: (text: string) => void;
+  onSent: (first: Sent, control: Sent | null) => Promise<void>;
+}) {
+  const [pending, setPending] = useState(false);
+  const { original } = draft;
+  const carried = original?.request.withheld_headers ?? [];
+  const set =
+    (key: keyof Draft) =>
+    (
+      event: React.ChangeEvent<
+        HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement
+      >,
+    ) =>
+      setDraft({ ...draft, [key]: event.target.value });
+
+  async function send(event: React.FormEvent) {
+    event.preventDefault();
+    if (pending) return;
+    if (!/^\/(?!\/)[^?#]*$/.test(draft.path)) {
+      setNotice(
+        "Start the path with one / and put query values in their own field.",
+      );
+      return;
+    }
+    const headers: Record<string, string> = {};
+    for (const line of draft.headers.split("\n")) {
+      if (!line.trim()) continue;
+      const at = line.indexOf(":");
+      if (at < 1) {
+        setNotice(`This header has no colon: ${line}`);
+        return;
+      }
+      headers[line.slice(0, at).trim()] = line.slice(at + 1).trim();
+    }
+    const url = original
+      ? `/api/arenas/${arenaId}/http/transactions/${encodeURIComponent(original.digest)}/replay`
+      : `/api/arenas/${arenaId}/http/request`;
+    const as = (account: string) =>
+      account === NOBODY
+        ? { without_account: true }
+        : account === KEEP
+          ? {}
+          : { account };
+    const request = {
+      node: draft.node,
+      method: draft.method,
+      path: draft.path,
+      params: Object.fromEntries(new URLSearchParams(draft.params)),
+      headers,
+      body: original ? draft.body : draft.body || null,
+      hypothesis_id: hypothesis || null,
+      ...(original ? { replace_params: true } : {}),
+    };
+    setPending(true);
+    setNotice("");
+    try {
+      const first = await postJson<Sent>(url, {
+        ...request,
+        ...as(draft.account),
+      });
+      let control: Sent | null = null;
+      if (draft.control !== KEEP)
+        try {
+          control = await postJson<Sent>(url, {
+            ...request,
+            ...as(draft.control),
+          });
+        } catch (reason) {
+          setNotice(
+            `The action was sent, the control was not: ${reason instanceof Error ? reason.message : "failed"}`,
+          );
+        }
+      await onSent(first, control);
+    } catch (reason) {
+      setNotice(reason instanceof Error ? reason.message : "Not sent");
+    } finally {
+      setPending(false);
+    }
+  }
+
+  const people = accounts.list.map((account) => (
+    <option key={account.name}>{account.name}</option>
+  ));
+  return (
+    <form className="http-form" onSubmit={(event) => void send(event)}>
+      {original && (
+        <p className="http-replay-note">
+          <span>
+            From{" "}
+            <b>
+              {original.request.method} {original.request.path}
+            </b>
+            . The original stays as it was.
+          </span>
+          <button type="button" className="link-button" onClick={onReset}>
+            Start empty
+          </button>
+        </p>
+      )}
+      <div className="http-request-line">
+        <label>
+          Method
+          <select value={draft.method} onChange={set("method")}>
+            {(METHODS.includes(draft.method)
+              ? METHODS
+              : [draft.method, ...METHODS]
+            ).map((item) => (
+              <option key={item}>{item}</option>
+            ))}
+          </select>
+        </label>
+        <label>
+          Path
+          <input
+            id="http-path"
+            value={draft.path}
+            onChange={set("path")}
+            required
+            maxLength={2048}
+            spellCheck={false}
+          />
+        </label>
+        <label>
+          Target
+          <select value={draft.node} onChange={set("node")}>
+            {targets.map((name) => (
+              <option key={name}>{name}</option>
+            ))}
+          </select>
+        </label>
+      </div>
+      <label>
+        Query
+        <input
+          value={draft.params}
+          onChange={set("params")}
+          spellCheck={false}
+          placeholder="key=value&amp;page=2"
+        />
+      </label>
+      <label>
+        Headers
+        <textarea
+          value={draft.headers}
+          onChange={set("headers")}
+          rows={2}
+          spellCheck={false}
+          placeholder="Name: value, one per line"
+        />
+      </label>
+      <label>
+        Body
+        <textarea
+          value={draft.body}
+          onChange={set("body")}
+          rows={5}
+          spellCheck={false}
+        />
+      </label>
+      <div className="http-identities">
+        <label>
+          Send as
+          <select value={draft.account} onChange={set("account")}>
+            <option value={KEEP}>
+              {carried.length ? "The original sender" : "As written above"}
+            </option>
+            <option value={NOBODY}>No account</option>
+            {people}
+          </select>
+        </label>
+        <label>
+          Control: also send as
+          <select value={draft.control} onChange={set("control")}>
+            <option value={KEEP}>No control</option>
+            <option value={NOBODY}>No account</option>
+            {people}
+          </select>
+        </label>
+      </div>
+      {draft.account === KEEP && carried.length > 0 && (
+        <p className="tool-empty">
+          Sent again from the server, values not shown: {carried.join(", ")}.
+        </p>
+      )}
+      {notice && (
+        <p className="form-error" role="alert">
+          {notice}
+        </p>
+      )}
+      <div className="http-form-actions">
+        <span>
+          {closed
+            ? `${hypothesis} is closed. Choose an open hypothesis or none.`
+            : hypothesis
+              ? `Linked to ${hypothesis}.`
+              : "Not linked to a hypothesis."}
+        </span>
+        <button className="button button-gold" disabled={pending}>
+          {pending
+            ? "Sending…"
+            : draft.control === KEEP
+              ? "Send"
+              : "Send both and compare"}
+        </button>
+      </div>
+    </form>
   );
 }

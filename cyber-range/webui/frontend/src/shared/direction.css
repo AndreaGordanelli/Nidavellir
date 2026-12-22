@@ -21,6 +21,7 @@
 }
 .direction-form textarea {
   resize: vertical;
+  font: 400 var(--t-ui) / 1.5 var(--f-sans);
 }
 .direction-kinds {
   display: flex;

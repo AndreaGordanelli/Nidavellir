@@ -43,6 +43,7 @@ contributors understand the reasoning instead of re-litigating it.
 | [0021](0021-campaign-owns-research.md) | A campaign owns the research of its arenas | Accepted |
 | [0022](0022-linked-steps.md) | Every action is a step linked to its hypothesis | Accepted |
 | [0023](0023-direction-channel.md) | Operators direct agents through the gateway | Accepted |
+| [0024](0024-tool-frame-and-accounts.md) | One frame for the arena tools, named HTTP accounts | Accepted |
 
 > **Product framing:** the 2026-06-13 pivot established the bring-your-own-agent
 > arena. The 2026-08-10 reorganization (ADR-0012) makes the GUI-driven

@@ -1,21 +1,4 @@
-/* UX-13: HTTP tool as panes, ledger rows and side-by-side diff. */
-.http-panes {
-  grid-template-columns: minmax(300px, 0.8fr) minmax(0, 1.4fr);
-}
-.http-panes .http-ledger-panel {
-  position: sticky;
-  top: 12px;
-  max-height: calc(100vh - 24px);
-  overflow: auto;
-}
-.http-panes .http-detail-panel {
-  grid-column: auto;
-}
-.http-pane-area {
-  display: grid;
-  gap: 12px;
-  min-width: 0;
-}
+/* The HTTP tool: panes, one exchange, accounts and the side-by-side diff. */
 .http-pane-tabs {
   display: flex;
   gap: 1px;
@@ -26,6 +9,7 @@
   overflow-x: auto;
 }
 .http-pane-tabs button {
+  border-right: 1px solid var(--line);
   padding: 8px 16px;
   border: 0;
   background: var(--surface);
@@ -42,35 +26,6 @@
 .http-pane-tabs button:focus-visible {
   outline: 2px solid var(--gold);
   outline-offset: -2px;
-}
-.http-row-line {
-  overflow-wrap: anywhere;
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 13px;
-}
-.http-status {
-  display: inline-block;
-  margin-left: 6px;
-  padding: 0 6px;
-  border: 1px solid var(--line);
-  font-size: 11px;
-  font-weight: 800;
-}
-.http-status-2xx {
-  border-color: var(--success);
-  background: var(--success-soft);
-  color: var(--success);
-}
-.http-status-3xx {
-  border-color: var(--warning);
-  background: var(--warning-soft);
-  color: var(--warning);
-}
-.http-status-4xx,
-.http-status-5xx {
-  border-color: var(--danger);
-  background: var(--danger-soft);
-  color: var(--danger);
 }
 .http-diff {
   margin: 8px 0 14px;
@@ -118,12 +73,166 @@
   background: var(--success-soft);
   color: var(--success);
 }
+.http-exchange,
+.http-exchange section {
+  display: grid;
+  gap: var(--s3);
+  min-width: 0;
+}
+.http-exchange section {
+  padding-top: var(--s4);
+  border-top: 1px solid var(--line-soft);
+}
+.http-exchange h3 {
+  margin: 0;
+  font-size: var(--t-title);
+}
+.http-exchange pre {
+  max-height: 420px;
+  margin: 0;
+  padding: var(--s3);
+  overflow: auto;
+  border: 1px solid var(--line);
+  background: var(--inset);
+  font: 400 var(--t-meta) / 1.55 var(--f-mono);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.http-exchange-switch {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--s4);
+}
+.http-line {
+  margin: 0;
+  font: 400 var(--t-ui) / 1.5 var(--f-mono);
+  overflow-wrap: anywhere;
+}
+.http-line small {
+  color: var(--muted);
+}
+.http-pairs {
+  display: grid;
+  gap: var(--s1);
+  margin: 0;
+  font-size: var(--t-meta);
+}
+.http-pairs > div {
+  display: grid;
+  grid-template-columns: 170px minmax(0, 1fr);
+  gap: var(--s3);
+}
+.http-pairs dt {
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.http-pairs dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.tool-pane .http-form {
+  margin: 0;
+}
+.tool-pane .http-form label {
+  color: var(--muted);
+  font-size: var(--t-meta);
+  font-weight: 500;
+}
+.tool-pane .http-form :is(input, select, textarea) {
+  background-color: var(--surface);
+  color: var(--ink);
+  font: 400 var(--t-ui) / 1.5 var(--f-mono);
+}
+.tool-pane .http-form select {
+  font-family: var(--f-sans);
+}
+.tool-pane .http-request-line {
+  grid-template-columns: 110px minmax(0, 1fr) 140px;
+}
+.http-identities {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--s3);
+}
+.tool-pane .http-form-actions {
+  align-items: center;
+  justify-content: space-between;
+  color: var(--muted);
+  font-size: var(--t-meta);
+}
+.http-replay-note {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--s3);
+}
+.http-save-account,
+.http-save-account form {
+  display: flex;
+  align-items: end;
+  gap: var(--s3);
+}
+.http-save-account label {
+  display: grid;
+  gap: var(--s1);
+  color: var(--muted);
+  font-size: var(--t-meta);
+}
+.http-accounts {
+  padding-top: var(--s4);
+  border-top: 1px solid var(--line-soft);
+}
+.http-accounts summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.http-accounts p,
+.http-accounts li span {
+  color: var(--muted);
+  font-size: var(--t-meta);
+}
+.http-accounts ul {
+  margin: 0 0 var(--s4);
+  padding: 0;
+  list-style: none;
+}
+.http-accounts li {
+  display: flex;
+  align-items: baseline;
+  gap: var(--s3);
+  padding: var(--s2) 0;
+  border-bottom: 1px solid var(--line-soft);
+}
+.http-accounts li span {
+  flex: 1;
+}
+.tool-pane .http-comparison-panel {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+}
+.tool-pane .http-comparison-panel::before {
+  display: none;
+}
+.tool-pane .http-comparison-panel .panel-head {
+  padding: 0;
+}
+.tool-pane .http-comparison-panel label {
+  color: var(--muted);
+  font-size: var(--t-meta);
+  font-weight: 500;
+}
+.tool-pane .http-comparison-panel :is(input, textarea) {
+  background: var(--surface);
+  font: 400 var(--t-ui) / 1.5 var(--f-sans);
+}
+.tool-pane .http-comparison-panel > :not(.panel-head) {
+  margin-left: 0;
+  margin-right: 0;
+}
 @media (max-width: 860px) {
-  .http-panes {
+  .tool-pane .http-request-line,
+  .http-identities {
     grid-template-columns: minmax(0, 1fr);
-  }
-  .http-panes .http-ledger-panel {
-    position: static;
-    max-height: none;
   }
 }

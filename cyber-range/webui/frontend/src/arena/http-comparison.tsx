@@ -1,10 +1,12 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type React from "react";
 import { postJson } from "../api";
 import type { HttpComparison, HttpRequestGroup } from "../types";
 import { Empty, ErrorState, Loading, Panel, useWorkspaceData } from "../ui";
 
 type Pair = { left: string; right: string };
+/** Whom each side was sent as, when the tool knows it. */
+export type PairNames = { left: string; right: string };
 
 type DiffRow =
   | { kind: "hunk"; text: string }
@@ -94,7 +96,15 @@ function SideBySideDiff({ diff, label }: { diff: string; label: string }) {
   );
 }
 
-function ComparedResponses({ arenaId, pair }: { arenaId: string; pair: Pair }) {
+function ComparedResponses({
+  arenaId,
+  pair,
+  names,
+}: {
+  arenaId: string;
+  pair: Pair;
+  names: PairNames;
+}) {
   const id = encodeURIComponent(arenaId);
   const { value, error, loading, refresh } = useWorkspaceData<HttpComparison>(
     `/api/console/arenas/${id}/http/comparison?${new URLSearchParams(pair)}`,
@@ -120,6 +130,11 @@ function ComparedResponses({ arenaId, pair }: { arenaId: string; pair: Pair }) {
             <h3>
               {index ? "B" : "A"} · {item.request.method} {item.request.path}
             </h3>
+            {(index ? names.right : names.left) && (
+              <p>
+                Sent as <b>{index ? names.right : names.left}</b>
+              </p>
+            )}
             <p>
               Status {item.response.status} ·{" "}
               {item.response.body_bytes ?? "unknown"} response bytes
@@ -200,16 +215,22 @@ function ComparedResponses({ arenaId, pair }: { arenaId: string; pair: Pair }) {
 export function HttpComparisonWorkbench({
   arenaId,
   pair,
+  names,
   onSelect,
 }: {
   arenaId: string;
   pair: Pair;
+  names: PairNames;
   onSelect: (pair: Pair) => void;
 }) {
   const [name, setName] = useState("");
   const [notes, setNotes] = useState("");
   const [leftLabel, setLeftLabel] = useState("A");
   const [rightLabel, setRightLabel] = useState("B");
+  useEffect(() => {
+    setLeftLabel(names.left || "A");
+    setRightLabel(names.right || "B");
+  }, [names]);
   const [before, setBefore] = useState<number | null>(null);
   const id = encodeURIComponent(arenaId);
   const { value, error, loading, refresh } = useWorkspaceData<{
@@ -261,44 +282,58 @@ export function HttpComparisonWorkbench({
       className="http-comparison-panel"
       eyebrow="A / B"
     >
-      <p>
-        Choose Set A and Set B from the transaction ledger. Comparing and saving
-        evidence sends no requests.
-      </p>
-      <div className="http-comparison-select">
-        <label>
-          Transaction A
-          <input
-            value={pair.left}
-            onChange={(event) =>
-              onSelect({ ...pair, left: event.target.value })
-            }
-            maxLength={71}
-            placeholder="sha256:…"
-          />
-        </label>
-        <label>
-          Transaction B
-          <input
-            value={pair.right}
-            onChange={(event) =>
-              onSelect({ ...pair, right: event.target.value })
-            }
-            maxLength={71}
-            placeholder="sha256:…"
-          />
-        </label>
-      </div>
+      {!ready && (
+        <p>
+          Open a request and press Compare, then do the same on a second one. Or
+          send a request with a control: both answers open here.
+        </p>
+      )}
+      <details>
+        <summary>Set by digest</summary>
+        <div className="http-comparison-select">
+          <label>
+            Transaction A
+            <input
+              value={pair.left}
+              onChange={(event) =>
+                onSelect({ ...pair, left: event.target.value })
+              }
+              maxLength={71}
+              placeholder="sha256:…"
+            />
+          </label>
+          <label>
+            Transaction B
+            <input
+              value={pair.right}
+              onChange={(event) =>
+                onSelect({ ...pair, right: event.target.value })
+              }
+              maxLength={71}
+              placeholder="sha256:…"
+            />
+          </label>
+        </div>
+      </details>
       {ready ? (
         <ComparedResponses
           key={`${arenaId}:${pair.left}:${pair.right}`}
           arenaId={arenaId}
           pair={pair}
+          names={names}
         />
       ) : (
         <Empty
-          title="Select two distinct captures"
-          detail="Compare an owned request with its edited replay or another recorded account's request."
+          title={
+            pair.left && pair.left === pair.right
+              ? "Both sides are the same record"
+              : "Nothing to compare yet"
+          }
+          detail={
+            pair.left && pair.left === pair.right
+              ? "The same request got the same answer twice. Choose another account or change the request."
+              : "Choose two requests, for example one by the owner and one by another account."
+          }
         />
       )}
       {ready && (

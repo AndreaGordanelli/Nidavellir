@@ -80,11 +80,16 @@ export function Shell({
     return () => window.removeEventListener("keydown", close);
   }, [drawer]);
   // Navigating closes an open drawer and the overlay sidebar.
-  const location = path + window.location.search;
+  // A tool that only keeps its state in the query string is not navigation.
   useEffect(() => {
-    setDrawer(null);
-    setRailOpen(false);
-  }, [location]);
+    const close = () => {
+      setDrawer(null);
+      setRailOpen(false);
+    };
+    close();
+    window.addEventListener("popstate", close);
+    return () => window.removeEventListener("popstate", close);
+  }, [path]);
 
   const now = Date.now();
   const agents = board
@@ -209,7 +214,7 @@ export function Shell({
               items={attention}
               loading={!board}
               now={now}
-              location={location}
+              location={path + window.location.search}
             />
           </div>
         </header>

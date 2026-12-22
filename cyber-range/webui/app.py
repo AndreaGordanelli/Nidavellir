@@ -3788,12 +3788,46 @@ def http_transactions_proxy(instance_id):
     params = {
         key: request.args[key]
         for key in ("limit", "offset", "actor", "actor_kind", "hypothesis_id", "unlinked", "node",
-                    "method", "target", "result", "status", "since", "until")
+                    "method", "target", "route", "digest", "result", "status", "since", "until")
         if key in request.args
     }
     query = f"?{urlencode(params)}" if params else ""
     data, ok = _api_get(f"/arenas/{instance_id}/http/transactions{query}")
     return jsonify(data or {"total": 0, "transactions": []}), (200 if ok else 502)
+
+
+@app.route("/api/console/arenas/<instance_id>/http/routes")
+def console_http_routes(instance_id):
+    """RE-11: the same requests grouped by route."""
+    return _review_proxy(
+        "GET", f"/arenas/{quote(instance_id, safe='')}/http/routes", label="Routes",
+        params=request.args.to_dict())
+
+
+@app.route("/api/console/arenas/<instance_id>/http/accounts", methods=["GET", "POST"])
+def console_http_accounts(instance_id):
+    """RE-11: names of the target's accounts; values go in and never come back."""
+    path = f"/arenas/{quote(instance_id, safe='')}/http/accounts"
+    if request.method == "GET":
+        return _review_proxy("GET", path, label="Accounts")
+    body, refused = _campaign_body("account")
+    return refused or _review_proxy("POST", path, label="Accounts", payload=body)
+
+
+@app.route("/api/console/arenas/<instance_id>/http/accounts/<name>", methods=["DELETE"])
+def console_delete_http_account(instance_id, name):
+    return _review_proxy(
+        "DELETE", f"/arenas/{quote(instance_id, safe='')}/http/accounts/{quote(name, safe='')}",
+        label="Accounts")
+
+
+@app.route("/api/console/arenas/<instance_id>/steps/<int:step_id>/link", methods=["POST"])
+def console_link_step(instance_id, step_id):
+    """RE-10: say which hypothesis an action tested."""
+    body, refused = _campaign_body("link")
+    return refused or _review_proxy(
+        "POST", f"/arenas/{quote(instance_id, safe='')}/steps/{step_id}/link", label="Link",
+        payload=body)
 
 
 @app.route("/api/arenas/<instance_id>/http/transactions/<digest>", methods=["GET"])

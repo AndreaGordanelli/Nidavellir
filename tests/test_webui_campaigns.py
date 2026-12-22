@@ -203,3 +203,26 @@ def test_console_reaches_the_real_routes_end_to_end(client, monkeypatch, tmp_pat
     summary = client.get(f"{BASE}/{cid}").get_json()
     assert summary["findings"][0]["bundles"][0]["bundle_digest"] == digest
     assert client.get(f"{BASE}/{'0' * 32}").status_code == 404
+
+
+def test_direction_and_http_tool_proxies(client, upstream):  # noqa: F811
+    """RE-06, RE-11: the console's writes need the session token and reach one route each."""
+    arena = "/api/console/arenas/a1"
+    writes = (
+        ("POST", f"{arena}/directions", "/arenas/a1/directions", {"kind": "focus", "text": "t"}),
+        ("POST", f"{BASE}/{CID}/directions", f"/research/campaigns/{CID}/directions", {"kind": "focus"}),
+        ("POST", "/api/console/directions/7/close", "/directions/7/close", None),
+        ("POST", f"{arena}/steps/9/link", "/arenas/a1/steps/9/link", {"hypothesis_id": "H"}),
+        ("POST", f"{arena}/http/accounts", "/arenas/a1/http/accounts", {"name": "alice"}),
+        ("DELETE", f"{arena}/http/accounts/alice b", "/arenas/a1/http/accounts/alice%20b", None))
+    token = _csrf_token(client)
+    _login(client)
+    for method, path, _, body in writes:
+        assert client.open(path, method=method, json=body or {}).status_code == 400, path
+    assert upstream.calls == []
+    for method, path, target, body in writes:
+        client.open(path, method=method, json=body or {}, headers={"X-CSRFToken": token})
+        assert upstream.calls[-1][:2] == (method, f"http://orch{target}")
+        assert upstream.calls[-1][3] == body
+    client.get(f"{arena}/http/routes?target=/api&bogus=1")
+    assert upstream.calls[-1][1] == "http://orch/arenas/a1/http/routes"
