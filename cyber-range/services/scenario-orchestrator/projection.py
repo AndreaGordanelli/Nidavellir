@@ -1,0 +1,276 @@
+"""Research rows as a projection of the append-only events (ADR-0021, RE-01).
+
+``Database._append_event`` calls :func:`apply` for every event whose type is in
+``TYPES``, inside the transaction that appends it, so a row and its event commit
+together or not at all. :func:`rebuild` empties the tables and replays the stream
+through the same handlers: it is how existing records are imported, it can be
+repeated, and it never writes to ``events``.
+
+A handler must depend only on the event and on rows built from earlier events.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+
+from sqlalchemy import delete, select, update
+
+import bindings
+import research_integrity as ri
+from models import (
+    AgentBinding, Campaign, CampaignArena, Event, Finding, Hypothesis, ProjectionState,
+)
+from timeutil import db_now
+
+NAME = "research"
+VERSION = 1  # raise it when a handler changes what it writes
+
+CAMPAIGN_SCOPE = "campaign:"
+CAMPAIGN_EVENT = "research_campaign"
+LINEAGE_EVENT = "campaign_lineage"
+ARENA_EVENT = "campaign_arena"
+VERIFICATION_EVENT = "finding_verification"
+TABLES = (Campaign, CampaignArena, Hypothesis, Finding, AgentBinding)
+
+
+# --- reads shared by handlers and callers ---------------------------------------
+
+def campaign_id_of(session, arena_id: str) -> str | None:
+    row = session.get(CampaignArena, arena_id)
+    return row.campaign_id if row else None
+
+
+def scope_of(session, arena_id: str) -> str:
+    """The key hypotheses are unique in: the campaign, else the arena alone."""
+    return campaign_id_of(session, arena_id) or f"arena:{arena_id}"
+
+
+def find_hypothesis(session, arena_id: str, cited: str) -> Hypothesis | None:
+    """The hypothesis ``cited`` names from this arena.
+
+    An arena's own registration wins: after two arenas that both used ``H-1``
+    join one campaign, each keeps meaning its own ``H-1``."""
+    own = session.scalar(select(Hypothesis).where(
+        Hypothesis.arena_id == arena_id, Hypothesis.contract_id == cited)
+        .order_by(Hypothesis.id).limit(1))
+    if own is not None:
+        return own
+    return session.scalar(select(Hypothesis).where(
+        Hypothesis.scope == scope_of(session, arena_id), Hypothesis.key == cited))
+
+
+def _free_key(session, scope: str, contract_id: str, arena_id: str) -> str:
+    """The contract id, or ``<id>@<arena>`` when the scope already uses it.
+    ``@`` is not valid in a contract id, so the longer form never collides."""
+    taken = session.scalar(select(Hypothesis.id).where(
+        Hypothesis.scope == scope, Hypothesis.key == contract_id))
+    return contract_id if taken is None else f"{contract_id}@{arena_id[:8]}"
+
+
+def newest_mode(session, lab_id: str, before_id: int | None = None) -> dict | None:
+    query = select(Event.payload).where(Event.lab_id == lab_id, Event.type == ri.MODE_EVENT)
+    if before_id is not None:
+        query = query.where(Event.id < before_id)
+    payload = session.scalar(query.order_by(Event.id.desc()).limit(1))
+    return json.loads(payload) if payload else None
+
+
+# --- handlers ---------------------------------------------------------------------
+
+def _campaign(session, event, payload):
+    campaign_id = payload.get("campaign_id")
+    if event.lab_id != CAMPAIGN_SCOPE + str(campaign_id) or session.get(Campaign, campaign_id):
+        return
+    session.add(Campaign(
+        id=campaign_id, name=payload.get("name") or "", product=payload.get("product") or "",
+        note=payload.get("note"), lineage=payload.get("lineage"), research_mode=0,
+        created_by=event.actor, created_at=event.ts))
+
+
+def _lineage(session, event, payload):
+    campaign = session.get(Campaign, event.lab_id.removeprefix(CAMPAIGN_SCOPE))
+    if campaign is not None:
+        campaign.lineage = payload.get("lineage")
+
+
+def _mode(session, event, payload):
+    campaign_id = (event.lab_id.removeprefix(CAMPAIGN_SCOPE)
+                   if event.lab_id.startswith(CAMPAIGN_SCOPE)
+                   else campaign_id_of(session, event.lab_id))
+    campaign = session.get(Campaign, campaign_id) if campaign_id else None
+    if campaign is not None:
+        campaign.research_mode = int(payload.get("enabled") is True)
+
+
+def _arena(session, event, payload):
+    arena_id = payload.get("arena_id")
+    campaign = session.get(Campaign, event.lab_id.removeprefix(CAMPAIGN_SCOPE))
+    if not arena_id or campaign is None or session.get(CampaignArena, arena_id):
+        return
+    session.add(CampaignArena(arena_id=arena_id, campaign_id=campaign.id,
+                              source=payload.get("source") or "operator",
+                              joined_by=event.actor, joined_at=event.ts))
+    # Joining can turn the research gate on, never off: an arena that required
+    # hypotheses must not lose that by entering a campaign that did not.
+    if (newest_mode(session, arena_id, event.id) or {}).get("enabled") is True:
+        campaign.research_mode = 1
+    for row in session.scalars(select(Hypothesis).where(
+            Hypothesis.arena_id == arena_id, Hypothesis.campaign_id.is_(None))
+            .order_by(Hypothesis.id)).all():
+        row.key = _free_key(session, campaign.id, row.contract_id, arena_id)
+        row.scope = row.campaign_id = campaign.id
+        session.flush()
+    session.execute(update(Finding).where(Finding.arena_id == arena_id)
+                    .values(campaign_id=campaign.id))
+
+
+def _registered(session, event, payload):
+    contract = payload.get("contract") or {}
+    contract_id = contract.get("id")
+    if not contract_id or session.scalar(select(Hypothesis.id).where(
+            Hypothesis.arena_id == event.lab_id, Hypothesis.contract_id == contract_id)):
+        return
+    scope = scope_of(session, event.lab_id)
+    session.add(Hypothesis(
+        id=event.id, scope=scope, key=_free_key(session, scope, contract_id, event.lab_id),
+        campaign_id=campaign_id_of(session, event.lab_id), arena_id=event.lab_id,
+        contract_id=contract_id, contract=json.dumps(contract, sort_keys=True),
+        contract_digest=payload.get("contract_digest"), source=contract.get("source"),
+        status="open", probe_budget=int(contract.get("probe_budget") or 0), probes_used=0,
+        registered_by=event.actor, registered_at=event.ts))
+
+
+def _probe(session, event, payload):
+    row = find_hypothesis(session, event.lab_id, payload.get("hypothesis_id"))
+    if row is not None:
+        # In SQL, not in Python: correct even if two writers got this far.
+        session.execute(update(Hypothesis).where(Hypothesis.id == row.id)
+                        .values(probes_used=Hypothesis.probes_used + 1))
+
+
+def _tested(session, event, payload):
+    row = find_hypothesis(session, event.lab_id, payload.get("hypothesis_id"))
+    if row is not None and row.status == "open":
+        row.status, row.outcome, row.note = "tested", payload.get("outcome"), payload.get("note")
+        row.tested_by, row.tested_at = event.actor, event.ts
+
+
+def _finding(session, event, payload):
+    finding_id = payload.get("finding_id")
+    if not finding_id or session.get(Finding, finding_id):
+        return
+    root = payload.get("root_cause") or {}
+    session.add(Finding(
+        id=finding_id, event_id=event.id, arena_id=event.lab_id,
+        campaign_id=campaign_id_of(session, event.lab_id),
+        research_key=payload.get("research_key") or finding_id, title=payload.get("title"),
+        cwe=payload.get("cwe"), severity=payload.get("severity"), actor=event.actor,
+        manual=int(bool(payload.get("manual"))), lineage=root.get("lineage"),
+        fingerprint=root.get("fingerprint"),
+        relation=(payload.get("dedup") or {}).get("relation"), reported_at=event.ts))
+
+
+def _verification(session, event, payload):
+    row = session.get(Finding, payload.get("finding_id") or "")
+    if row is not None and row.arena_id == event.lab_id and payload.get("verdict"):
+        row.operator_verdict = payload["verdict"]
+
+
+def _granted(session, event, payload):
+    name = payload.get("agent_name")
+    if not name:
+        return
+    row = session.get(AgentBinding, (event.lab_id, name))
+    if row is None:
+        row = AgentBinding(arena_id=event.lab_id, agent_name=name)
+        session.add(row)
+    row.grant_event_id, row.granted_at = event.id, event.ts
+    row.grant_payload = json.dumps(payload, sort_keys=True)
+    row.paused = row.revoked = 0
+
+
+def _binding_flag(**values):
+    def handler(session, event, payload):
+        row = session.get(AgentBinding, (event.lab_id, payload.get("agent_name") or ""))
+        if row is not None:
+            for name, value in values.items():
+                setattr(row, name, value)
+    return handler
+
+
+HANDLERS = {
+    CAMPAIGN_EVENT: _campaign,
+    LINEAGE_EVENT: _lineage,
+    ARENA_EVENT: _arena,
+    ri.MODE_EVENT: _mode,
+    ri.HYPOTHESIS_REGISTERED: _registered,
+    ri.HYPOTHESIS_PROBE: _probe,
+    ri.HYPOTHESIS_TESTED: _tested,
+    ri.FINDING_EVENT: _finding,
+    VERIFICATION_EVENT: _verification,
+    bindings.BINDING_GRANT: _granted,
+    bindings.BINDING_REVOKE: _binding_flag(revoked=1, paused=0),
+    bindings.BINDING_PAUSE: _binding_flag(paused=1),
+    bindings.BINDING_RESUME: _binding_flag(paused=0),
+}
+TYPES = frozenset(HANDLERS)
+
+
+def apply(session, event: Event) -> None:
+    """Project one flushed event. The caller owns the transaction."""
+    payload = json.loads(event.payload) if event.payload else {}
+    if isinstance(payload, dict):
+        HANDLERS[event.type](session, event, payload)
+
+
+# --- rebuild ------------------------------------------------------------------------
+
+def rebuild(session) -> int:
+    """Replay every projected event, oldest first, into empty tables."""
+    if session.bind.dialect.name == "postgresql":
+        # Writers of these tables wait; their events are applied after the replay.
+        names = ", ".join(table.__tablename__ for table in TABLES)
+        session.connection().exec_driver_sql(f"LOCK TABLE {names} IN EXCLUSIVE MODE")
+    for table in TABLES:
+        session.execute(delete(table))
+    session.expire_all()
+    count = 0
+    query = select(Event).where(Event.type.in_(sorted(TYPES))).order_by(Event.id)
+    for event in session.scalars(query.execution_options(yield_per=1000)):
+        apply(session, event)
+        count += 1
+    state = session.get(ProjectionState, NAME)
+    if state is None:
+        state = ProjectionState(name=NAME)
+        session.add(state)
+    state.version, state.events, state.rebuilt_at = VERSION, count, db_now()
+    session.flush()
+    return count
+
+
+def digest(session) -> dict:
+    """Row counts and a digest per table, to compare two rebuilds or two hosts."""
+    result = {}
+    for table in TABLES:
+        columns = table.__table__.columns
+        sha, count = hashlib.sha256(), 0
+        for row in session.execute(select(table.__table__).order_by(
+                *table.__table__.primary_key.columns)):
+            sha.update(json.dumps([str(row._mapping[c]) for c in columns]).encode() + b"\n")
+            count += 1
+        result[table.__tablename__] = {"rows": count, "sha256": sha.hexdigest()}
+    return result
+
+
+def event_digest(session, up_to_id: int | None = None) -> dict:
+    """Count and digest of recorded events, to prove an import changed none."""
+    query = select(Event).order_by(Event.id)
+    if up_to_id is not None:
+        query = query.where(Event.id <= up_to_id)
+    sha, count, newest = hashlib.sha256(), 0, 0
+    for event in session.scalars(query.execution_options(yield_per=1000)):
+        sha.update(json.dumps([event.id, event.lab_id, str(event.ts), event.actor,
+                               event.type, event.payload]).encode() + b"\n")
+        count, newest = count + 1, event.id
+    return {"events": count, "newest_id": newest, "sha256": sha.hexdigest()}
+

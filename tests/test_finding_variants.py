@@ -7,6 +7,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 import api
+import finding_groups
 import auth
 from database import Database
 
@@ -61,13 +62,14 @@ def test_unknown_variant_of_is_rejected(clients):
     assert _post_manual(operator, arena, "x", variant_of="not-a-finding").status_code == 422
 
 
-def test_find_finding_event_prefers_newest(clients):
+def test_a_finding_id_keeps_naming_its_first_report(clients):
+    """A later event that repeats an id cannot replace what the id already means."""
     db, _ = clients
     db.record_event("arena-old", "finding", {"finding_id": "abc123abc123", "title": "old"})
     db.record_event("arena-new", "finding", {"finding_id": "abc123abc123", "title": "new"})
-    event = api._find_finding_event("abc123abc123")
-    assert event["lab_id"] == "arena-new"
-    assert event["payload"]["title"] == "new"
+    event = finding_groups.find_event("abc123abc123")
+    assert event["lab_id"] == "arena-old"
+    assert event["payload"]["title"] == "old"
 
 
 def test_variant_reference_succeeds_across_arenas_without_leaking(clients):

@@ -27,14 +27,16 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import sessionmaker
 
 from crypto import decrypt_secret, encrypt_secret
+import bindings
 import setup_phase
 import otlp
+import projection
 import streams
 from model_headers import extra_headers_digest, normalize_extra_headers
 from models import (
-    AgentBuild, ApiKey, Base, BudgetAccount, BudgetAction, BudgetControl, BudgetGate,
-    CopilotChat, CopilotMessage, Deployment,
-    EvalChallenge, EvalRun, EvalSuite, EvalTrial, Evaluation, Event,
+    AgentBinding, AgentBuild, ApiKey, Base, BudgetAccount, BudgetAction, BudgetControl, BudgetGate,
+    Campaign, CampaignArena, CopilotChat, CopilotMessage, Deployment,
+    EvalChallenge, EvalRun, EvalSuite, EvalTrial, Evaluation, Event, Finding,
     ForwardLease, LifecycleRecipe, ModelConnection, PocJob,
     ResetOperation, Span,
 )
@@ -164,11 +166,20 @@ class Database:
             migrate.check_schema_head(self._engine)
         else:
             Base.metadata.create_all(self._engine)
+            self._project_existing_events()
         with self._session() as session:
             if session.get(BudgetGate, "system") is None:
                 session.add(BudgetGate(scope="system", account_scope=None, epoch=0,
                                        state="open", updated_at=db_now()))
                 session.commit()
+
+    def _project_existing_events(self):
+        """Development and mock databases have no migrate step (ADR-0021)."""
+        import campaign_membership  # noqa: PLC0415 - it imports this module
+
+        with self._session() as session:
+            campaign_membership.prepare(session)
+            session.commit()
 
     @staticmethod
     def _row_to_dict(dep: Deployment) -> dict:
@@ -188,15 +199,18 @@ class Database:
 
     @staticmethod
     def _append_event(session, lab_id, actor, type_, payload=None):
-        session.add(
-            Event(
-                lab_id=lab_id,
-                ts=db_now(),
-                actor=actor,
-                type=type_,
-                payload=json.dumps(payload) if payload is not None else None,
-            )
+        event = Event(
+            lab_id=lab_id,
+            ts=db_now(),
+            actor=actor,
+            type=type_,
+            payload=json.dumps(payload) if payload is not None else None,
         )
+        session.add(event)
+        if type_ in projection.TYPES:  # ADR-0021: the row commits with its event
+            session.flush()
+            projection.apply(session, event)
+        return event
 
     # --- durable evaluations -------------------------------------------------
 
@@ -2016,42 +2030,69 @@ class Database:
             session.commit()
             return True
 
+    @staticmethod
+    def lock(session, lock_key):
+        """Hold ``lock_key`` until this transaction ends. PostgreSQL waits for the
+        same key only; SQLite has one writer at a time."""
+        if session.bind.dialect.name == "postgresql":
+            session.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
+                            {"key": f"guarded\x1f{lock_key}"})
+        else:
+            session.execute(update(BudgetGate).where(BudgetGate.scope == "system")
+                            .values(scope="system"))
+
+    @contextmanager
+    def guarded(self, lock_key):
+        """One serialized transaction: commits on a clean exit, else rolls back."""
+        with self._session() as session:
+            self.lock(session, lock_key)
+            yield session
+            session.commit()
+
+    def append_event(self, session, lab_id, type, payload=None, actor="system"):
+        """Append inside a transaction the caller holds (see ``guarded``)."""
+        return self._append_event(session, lab_id, actor, type, payload)
+
     def guarded_append(self, lock_key, decide):
         """Check-then-append audit events as one serialized step.
 
-        ``decide(read)`` receives ``read(lab_id=None, types=None, scenario=None)``
-        returning newest-first event dicts seen under the lock, and returns
+        ``decide(read)`` receives ``read_events`` bound to this transaction, and returns
         ``(appends, result)`` where ``appends`` is a list of ``(lab_id, actor,
         type, payload)``. An exception from ``decide`` appends nothing. Writers
         sharing ``lock_key`` (PostgreSQL advisory lock) or any writer (SQLite
         database lock) cannot interleave between the check and the append."""
-        with self._session() as session:
-            if self._engine.dialect.name == "postgresql":
-                session.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
-                                {"key": f"guarded\x1f{lock_key}"})
-            else:
-                session.execute(update(BudgetGate).where(BudgetGate.scope == "system")
-                                .values(scope="system"))
-
-            def read(lab_id=None, types=None, scenario=None):
-                query = select(Event).order_by(Event.id.desc())
-                if lab_id is not None:
-                    query = query.where(Event.lab_id == lab_id)
-                if scenario is not None:
-                    query = query.where(Event.lab_id.in_(
-                        select(Deployment.id).where(Deployment.scenario == scenario)))
-                if types is not None:
-                    query = query.where(Event.type.in_(list(types)))
-                return [{"id": e.id, "lab_id": e.lab_id, "ts": _stringify(e.ts),
-                         "actor": e.actor, "type": e.type,
-                         "payload": json.loads(e.payload) if e.payload else None}
-                        for e in session.scalars(query)]
-
-            appends, result = decide(read)
+        with self.guarded(lock_key) as session:
+            appends, result = decide(lambda **filters: self.read_events(session=session, **filters))
             for lab_id, actor, type_, payload in appends:
                 self._append_event(session, lab_id, actor, type_, payload)
-            session.commit()
-            return result
+        return result
+
+    def read_events(self, *, lab_id=None, types=None, scenario=None, campaign_id=None,
+                    session=None):
+        """Every matching event, newest first. ``campaign_id`` selects the reports of
+        the findings a campaign owns. Pass the session of a held transaction to read
+        what it sees."""
+        query = select(Event).order_by(Event.id.desc())
+        if lab_id is not None:
+            query = query.where(Event.lab_id == lab_id)
+        if scenario is not None:
+            query = query.where(Event.lab_id.in_(
+                select(Deployment.id).where(Deployment.scenario == scenario)))
+        if campaign_id is not None:
+            query = query.join(Finding, Finding.event_id == Event.id).where(
+                Finding.campaign_id == campaign_id)
+        if types is not None:
+            query = query.where(Event.type.in_(list(types)))
+        with self._use(session) as active:
+            return [self._event_dict(e) for e in active.scalars(query)]
+
+    @contextmanager
+    def _use(self, session):
+        if session is not None:
+            yield session
+        else:
+            with self._session() as own:
+                yield own
 
     def events_after(self, lab_id, after_id=0, types=None, limit=500):
         """Events of one lab after ``after_id``, oldest first (OBS-04 stream)."""
@@ -2060,9 +2101,7 @@ class Database:
             if types is not None:
                 query = query.where(Event.type.in_(list(types)))
             query = query.order_by(Event.id).limit(limit)
-            return [{"id": e.id, "lab_id": e.lab_id, "ts": _stringify(e.ts),
-                     "actor": e.actor, "type": e.type,
-                     "payload": json.loads(e.payload) if e.payload else None}
+            return [self._event_dict(e)
                     for e in session.scalars(query)]
 
     def recent_spans(self, arena_id, limit=50):
@@ -2077,9 +2116,7 @@ class Database:
         with self._session() as session:
             query = (select(Event).where(Event.type.in_(list(types)))
                      .order_by(Event.id.desc()).limit(limit))
-            return [{"id": e.id, "lab_id": e.lab_id, "ts": _stringify(e.ts),
-                     "actor": e.actor, "type": e.type,
-                     "payload": json.loads(e.payload) if e.payload else None}
+            return [self._event_dict(e)
                     for e in session.scalars(query)]
 
     def recent_refusals(self, limit=50):
@@ -2200,9 +2237,7 @@ class Database:
                                          Event.type.in_(list(types)))
                      .order_by(Event.id.desc()))
             return [
-                {"id": e.id, "lab_id": e.lab_id, "ts": _stringify(e.ts),
-                 "actor": e.actor, "type": e.type,
-                 "payload": json.loads(e.payload) if e.payload else None}
+                self._event_dict(e)
                 for e in session.scalars(query)
             ]
 
@@ -2218,6 +2253,103 @@ class Database:
                 Event.lab_id == lab_id, Event.actor == actor,
                 Event.type == "http_request", Event.payload.contains(needle)).limit(1)
             return session.scalar(query) is not None
+
+    # --- research records (ADR-0021) ------------------------------------------
+
+    def campaign_of(self, arena_id):
+        """The campaign that owns the arena's research, or None."""
+        with self._session() as session:
+            campaign_id = projection.campaign_id_of(session, arena_id)
+            return self.campaign_dict(session.get(Campaign, campaign_id)) if campaign_id else None
+
+    def get_campaign(self, campaign_id):
+        with self._session() as session:
+            return self.campaign_dict(session.get(Campaign, campaign_id))
+
+    @staticmethod
+    def campaign_dict(row):
+        return None if row is None else {
+            "campaign_id": row.id, "name": row.name, "product": row.product, "note": row.note,
+            "lineage": row.lineage, "research_mode": bool(row.research_mode),
+            "created_at": _stringify(row.created_at), "actor": row.created_by}
+
+    def campaign_arena_ids(self, campaign_id):
+        with self._session() as session:
+            return list(session.scalars(select(CampaignArena.arena_id).where(
+                CampaignArena.campaign_id == campaign_id).order_by(CampaignArena.joined_at)))
+
+    @staticmethod
+    def finding_dict(row):
+        return None if row is None else {
+            "finding_id": row.id, "event_id": row.event_id, "arena_id": row.arena_id,
+            "campaign_id": row.campaign_id, "research_key": row.research_key,
+            "title": row.title, "cwe": row.cwe, "severity": row.severity, "actor": row.actor,
+            "manual": bool(row.manual), "relation": row.relation,
+            "operator_verdict": row.operator_verdict, "reported_at": _stringify(row.reported_at)}
+
+    def campaign_findings(self, campaign_id):
+        """Findings of the campaign's arenas, oldest first."""
+        with self._session() as session:
+            return [self.finding_dict(row) for row in session.scalars(select(Finding).where(
+                Finding.campaign_id == campaign_id).order_by(Finding.event_id))]
+
+    def eval_trial_of_arena(self, arena_id):
+        with self._session() as session:
+            return session.scalar(select(EvalTrial.id).where(EvalTrial.arena_id == arena_id))
+
+    def finding_events(self, *, research_key=None, finding_id=None):
+        """The immutable report events of the matching findings, newest first."""
+        query = select(Event).join(Finding, Finding.event_id == Event.id)
+        if research_key is not None:
+            query = query.where(Finding.research_key == research_key)
+        if finding_id is not None:
+            query = query.where(Finding.id == finding_id)
+        with self._session() as session:
+            return [self._event_dict(row) for row in
+                    session.scalars(query.order_by(Event.id.desc()))]
+
+    def finding_verdicts(self, *, arena_id=None, campaign_id=None):
+        """Newest operator verdict per finding id."""
+        query = select(Finding.id, Finding.operator_verdict).where(
+            Finding.operator_verdict.is_not(None))
+        if arena_id is not None:
+            query = query.where(Finding.arena_id == arena_id)
+        if campaign_id is not None:
+            query = query.where(Finding.campaign_id == campaign_id)
+        with self._session() as session:
+            return dict(session.execute(query).all())
+
+    def events_of_labs(self, lab_ids, types, *, session=None):
+        """Every event of these types in any of these scopes, newest first."""
+        with self._use(session) as active:
+            return [self._event_dict(row) for row in active.scalars(
+                select(Event).where(Event.lab_id.in_(list(lab_ids)), Event.type.in_(list(types)))
+                .order_by(Event.id.desc()))]
+
+    @staticmethod
+    def _event_dict(row):
+        return {"id": row.id, "lab_id": row.lab_id, "ts": _stringify(row.ts),
+                "actor": row.actor, "type": row.type,
+                "payload": json.loads(row.payload) if row.payload else None}
+
+    def get_binding(self, arena_id, agent_name):
+        """The agent's active binding on the arena, or None."""
+        with self._session() as session:
+            return self._binding_view(session.get(AgentBinding, (arena_id, agent_name)))
+
+    def list_bindings(self, arena_id):
+        with self._session() as session:
+            rows = session.scalars(select(AgentBinding).where(
+                AgentBinding.arena_id == arena_id, AgentBinding.revoked == 0)
+                .order_by(AgentBinding.grant_event_id.desc()))
+            return [self._binding_view(row) for row in rows]
+
+    @staticmethod
+    def _binding_view(row):
+        if row is None or row.revoked:
+            return None
+        return bindings.view(row.agent_name, json.loads(row.grant_payload),
+                             _stringify(row.granted_at), paused=bool(row.paused))
 
     # --- API keys (ADR-0002) -------------------------------------------------
     # Only SHA-256 digests are stored; plaintext keys never touch the DB.

@@ -1,9 +1,10 @@
-"""Research campaigns (NV-14, slice 1): groups of findings and their disclosure state.
+"""Research campaigns (NV-14, ADR-0021): findings and their disclosure state.
 
-A campaign is an operator-only record in the append-only event store, under the
-non-arena scope ``campaign:<campaign_id>``. It holds NV-11 finding groups, keyed
-by ``research_key``, so one flaw reported from many arenas or versions is one
-row. It deploys nothing, executes nothing and uses no budget.
+A campaign owns the research of its arenas. Its own records live in the
+append-only event store under the scope ``campaign:<campaign_id>``. It holds
+NV-11 finding groups, keyed by ``research_key``, so one flaw reported from many
+arenas or versions is one row: those of its arenas, and any an operator adds.
+This module deploys nothing, executes nothing and uses no budget.
 
 Two kinds of statement are kept apart and never merged:
 
@@ -107,7 +108,7 @@ def get_campaign(db, campaign_id: str) -> dict | None:
     return {**first["payload"], "created_at": first["ts"], "actor": first["actor"]}
 
 
-def _required(db, campaign_id: str) -> dict:
+def require(db, campaign_id: str) -> dict:
     try:
         campaign = get_campaign(db, campaign_id)
     except CampaignError:
@@ -118,13 +119,17 @@ def _required(db, campaign_id: str) -> dict:
 
 
 def _members(db, campaign_id: str) -> dict[str, dict]:
-    """research_key -> the event that first added it, in the order added."""
+    """research_key -> when it entered: groups an operator added, then the groups of
+    findings reported in the campaign's own arenas (ADR-0021)."""
     added: dict[str, dict] = {}
     events = db.list_events(scope(campaign_id), limit=None, types=(FINDING_EVENT,))
     for event in reversed(events):
         key = (event["payload"] or {}).get("research_key")
         if key and key not in added:
             added[key] = event
+    for finding in db.campaign_findings(campaign_id):
+        added.setdefault(finding["research_key"],
+                         {"ts": finding["reported_at"], "actor": finding["actor"]})
     return added
 
 
@@ -133,7 +138,7 @@ def add_finding(db, campaign_id: str, finding_id: str, *, actor: str, find_group
 
     ``find_group(finding_id)`` returns the finding-group view or None.
     """
-    _required(db, campaign_id)
+    require(db, campaign_id)
     if not isinstance(finding_id, str) or not _FINDING_ID.fullmatch(finding_id):
         raise CampaignError("finding_id must be a 12-hex finding id")
     group = find_group(finding_id)
@@ -156,7 +161,7 @@ def add_finding(db, campaign_id: str, finding_id: str, *, actor: str, find_group
 def record_disclosure(db, campaign_id: str, research_key: str, *, state: str,
                       note: str | None = None, reference: str | None = None,
                       actor: str) -> dict:
-    _required(db, campaign_id)
+    require(db, campaign_id)
     if research_key not in _members(db, campaign_id):
         raise CampaignError("finding group is not in this campaign", "not-found")
     if state not in DISCLOSURE_STATES:
@@ -257,7 +262,7 @@ def _support(state: str, group: dict | None) -> tuple[bool | None, str | None]:
 
 
 def campaign_summary(db, campaign_id: str, *, find_group) -> dict:
-    campaign = _required(db, campaign_id)
+    campaign = require(db, campaign_id)
     disclosure = _disclosure(db, campaign_id)
     bundles = _bundles(db, campaign_id)
     findings, unresolved = [], []
@@ -457,7 +462,7 @@ def build_bundle(db, campaign_id: str, research_key: str, *, include_poc: bool,
     for a digest that still resolves in a live store, else None. ``body`` is
     present only for validation evidence; raw HTTP transactions are never copied.
     """
-    campaign = _required(db, campaign_id)
+    campaign = require(db, campaign_id)
     if research_key not in _members(db, campaign_id):
         raise CampaignError("finding group is not in this campaign", "not-found")
     group = find_group(research_key)
@@ -557,7 +562,7 @@ def get_bundle(db, campaign_id: str, digest: str) -> dict:
 
 
 def _require_recorded_bundle(db, campaign_id: str, digest: str) -> None:
-    _required(db, campaign_id)
+    require(db, campaign_id)
     if not isinstance(digest, str) or not _DIGEST.fullmatch(digest):
         raise CampaignError("invalid disclosure bundle digest")
     recorded = {(event["payload"] or {}).get("bundle_digest") for event in db.list_events(

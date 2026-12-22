@@ -138,7 +138,8 @@ def test_campaign_changes_no_arena_or_budget_state(operator):
 def test_create_returns_the_summary_shape(operator):
     summary = _create(operator, note="  release history 1.35-1.37  ")
     assert set(summary) == {"schema", "campaign_id", "name", "product", "note", "created_at",
-                            "actor", "findings", "by_disclosure_state", "unresolved"}
+                            "actor", "findings", "by_disclosure_state", "unresolved",
+                            "lineage", "arenas", "research"}
     assert summary["schema"] == "nidavellir/research-campaign/v1"
     assert len(summary["campaign_id"]) == 32 and summary["note"] == "release history 1.35-1.37"
     assert summary["findings"] == []
@@ -169,7 +170,7 @@ def test_list_pages_newest_first(operator):
     rest = operator.get(BASE, params={"limit": 100, "before": first["next_before"]}).json()
     assert rest["campaigns"][0]["campaign_id"] == created[0]
     assert set(first["campaigns"][0]) == {"campaign_id", "name", "product", "created_at",
-                                          "actor", "finding_groups"}
+                                          "actor", "finding_groups", "arenas", "hypotheses"}
 
 
 # --- one finding traced across versions ---------------------------------------

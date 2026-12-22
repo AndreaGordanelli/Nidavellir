@@ -1,7 +1,7 @@
 """
 FastAPI REST Layer - Production Architecture (Redis/Celery)
 """
-from fastapi import Body, Depends, FastAPI, File, HTTPException, Query, Request, UploadFile, WebSocket
+from fastapi import Depends, FastAPI, File, HTTPException, Query, Request, UploadFile, WebSocket
 from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 from slowapi import Limiter, _rate_limit_exceeded_handler
@@ -41,6 +41,8 @@ import evidence_artifact
 import event_visibility
 import research_digest
 import research_integrity
+import research_routes
+import research_scope
 import eval_export
 import eval_model_driver
 import generator
@@ -59,7 +61,6 @@ import poc_execution
 import repo_introspect
 import research_code
 import research_session
-import campaigns
 import source_review
 import scenarios
 import scoring
@@ -69,6 +70,7 @@ import source_bundle
 import validators
 import validation_evidence
 import evidence_review
+import finding_groups
 import actions
 import otlp
 import activity
@@ -80,6 +82,12 @@ from redaction import redact
 import telemetry
 from actions import action
 import vulhub_import
+from access import (
+    OPERATOR_ROLES,
+    require_arena_member as _require_arena_member,
+    require_binding as _require_binding,
+    require_operator as _require_operator,
+)
 from auth import (
     Principal,
     ensure_bootstrap_key,
@@ -268,6 +276,8 @@ class EngagementIntentRequest(BaseModel):
     acknowledge_open_egress: bool = False
 
 
+    # ADR-0021: the campaign that owns what this arena finds. Joined at launch.
+    campaign_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
     engagement_purpose: str | None = Field(default=None, max_length=32)
     participant_mode: str | None = Field(default=None, max_length=16)
     engagement_time_box_seconds: int | None = Field(
@@ -314,6 +324,9 @@ def _record_engagement_intent(
     *,
     source: str,
 ) -> None:
+    if request_model.campaign_id is not None:
+        research_scope.join(instance_id, request_model.campaign_id, source="launch",
+                            actor=principal.name)
     if request_model.engagement_purpose is None:
         return
     db.record_event(
@@ -911,6 +924,7 @@ def deploy_custom_arena(
         )
 
     _require_arena_slot()
+    _require_launch_campaign(req)
     system_id = str(uuid.uuid4())
     label = f"custom:{'+'.join(req.attackers)}+{'+'.join(req.victims)}"[:64]
     expires_at = _engagement_expires_at(req)
@@ -1144,6 +1158,7 @@ def deploy_sut_arena(
         )
 
     _require_arena_slot()
+    _require_launch_campaign(req)
     system_id = str(uuid.uuid4())
     label = f"sut:{req.repo}"[:64]
     expires_at = _engagement_expires_at(req)
@@ -1369,6 +1384,7 @@ def deploy_oci_arena(
         )
 
     _require_arena_slot()
+    _require_launch_campaign(req)
     system_id = str(uuid.uuid4())
     label = f"oci:{req.image}"[:64]
     expires_at = _engagement_expires_at(req)
@@ -1634,6 +1650,7 @@ def deploy_source_bundle_arena(
         )
 
     _require_arena_slot()
+    _require_launch_campaign(req)
     system_id = str(uuid.uuid4())
     label = f"bundle:{artifact['filename']}"[:64]
     expires_at = _engagement_expires_at(req)
@@ -1868,6 +1885,12 @@ def _record_open_egress_ack(system_id: str, principal: Principal, scenario: str)
                      "exposure": OPEN_EGRESS_EXPOSURE}, actor=principal.name)
 
 
+def _require_launch_campaign(req: EngagementIntentRequest) -> None:
+    if req.campaign_id is not None and db.get_campaign(req.campaign_id) is None:
+        raise HTTPException(status_code=422, detail={
+            "code": "unknown_campaign", "message": "campaign_id names no campaign"})
+
+
 def _require_arena_slot() -> None:
     """Opt-in host ceiling on new arenas (``ARENA_MAX_LIVE``; 0 = off).
 
@@ -1899,7 +1922,13 @@ def deploy(
     while the runtime kill switch is clear (`_agent_deploy_gate`)."""
     agent_deploy = principal.role not in OPERATOR_ROLES
     if agent_deploy:
-        _agent_deploy_gate(principal, req.scenario)
+        granted_on = _agent_deploy_gate(principal, req.scenario)
+        campaign = db.campaign_of(granted_on)
+        inherited = campaign["campaign_id"] if campaign else None
+        if req.campaign_id not in (None, inherited):
+            raise _agent_deploy_refused(403, "campaign_not_permitted",
+                                        "an agent deploys into the campaign of its grant")
+        req.campaign_id = inherited  # the research it continues, never one it picks
 
     _check_provider_compatibility(req.scenario, req.provider)
     _assert_container_images_exist(req.scenario, req.provider)
@@ -1925,6 +1954,7 @@ def deploy(
     if scenario_config is None:
         raise HTTPException(status_code=404, detail=f"unknown scenario '{req.scenario}'")
     _require_arena_slot()
+    _require_launch_campaign(req)
     if agent_deploy:
         try:
             db.admit_agent_deploy(
@@ -2136,6 +2166,10 @@ def reset(
         )
         db.inherit_budget_scope(instance_id, replacement_id)
         db.save_lifecycle_recipe(replacement_id, recipe)
+        campaign = db.campaign_of(instance_id)
+        if campaign:
+            research_scope.join(replacement_id, campaign["campaign_id"], source="reset",
+                                actor=principal.name)
         link = {
             "operation_id": operation_id,
             "source_id": instance_id,
@@ -2270,7 +2304,7 @@ def get_status(instance_id: str, principal: Principal = Depends(require_principa
 
 class ExecRequest(BaseModel):
     # R1: research-mode arenas require agents to cite an open hypothesis.
-    hypothesis_id: str | None = Field(default=None, min_length=1, max_length=64)
+    hypothesis_id: str | None = Field(default=None, min_length=1, max_length=80)
     node: str = Field(min_length=1, max_length=64)
     command: str = Field(min_length=1, max_length=4096)
     timeout: int = Field(default=30, ge=1, le=120)
@@ -2298,7 +2332,7 @@ class TransferDownloadRequest(BaseModel):
 
 class BrowserVisitRequest(BaseModel):
     # R1: research-mode arenas require agents to cite an open hypothesis.
-    hypothesis_id: str | None = Field(default=None, min_length=1, max_length=64)
+    hypothesis_id: str | None = Field(default=None, min_length=1, max_length=80)
     node: str = Field(min_length=1, max_length=64)
     path: str = Field(default="/", min_length=1, max_length=2048)
     params: dict[str, str] = Field(default_factory=dict)
@@ -2328,7 +2362,7 @@ class BrowserVisitRequest(BaseModel):
 
 class HttpRequestRequest(BaseModel):
     # R1: research-mode arenas require agents to cite an open hypothesis.
-    hypothesis_id: str | None = Field(default=None, min_length=1, max_length=64)
+    hypothesis_id: str | None = Field(default=None, min_length=1, max_length=80)
     node: str = Field(min_length=1, max_length=64)
     path: str = Field(default="/", min_length=1, max_length=2048)
     params: dict[str, str] = Field(default_factory=dict)
@@ -2378,7 +2412,7 @@ class HttpRequestRequest(BaseModel):
 
 class PocJobRequest(BaseModel):
     # R1: research-mode arenas require agents to cite an open hypothesis.
-    hypothesis_id: str | None = Field(default=None, min_length=1, max_length=64)
+    hypothesis_id: str | None = Field(default=None, min_length=1, max_length=80)
     source: str = Field(min_length=1, max_length=config.POC_MAX_SOURCE_BYTES)
     target_node: str | None = Field(default=None, min_length=1, max_length=64)
     transfer_files: list[str] = Field(
@@ -2438,7 +2472,7 @@ def create_poc_job(
     key = req.idempotency_key or request.headers.get("Idempotency-Key")
     if not key or not re.fullmatch(r"[A-Za-z0-9._:-]{8,128}", key):
         raise HTTPException(status_code=422, detail="an 8-128 character Idempotency-Key is required")
-    _research_probe_gate(principal, instance_id, req.hypothesis_id, "poc_job")
+    research_scope.probe_gate(principal, instance_id, req.hypothesis_id, "poc_job")
 
     orch = Orchestrator(provider_name=provider_name)
     files = []
@@ -2676,7 +2710,7 @@ def browser_visit(
     """Render one arena target page; arbitrary/external URLs are never accepted."""
     record = _active_arena_or_error(instance_id)
     _require_binding(principal, instance_id, bindings.CAP_EXEC)
-    _research_probe_gate(principal, instance_id, req.hypothesis_id, "browser_visit")
+    research_scope.probe_gate(principal, instance_id, req.hypothesis_id, "browser_visit")
     try:
         result = _run_arena_browser(
             record, req.node, req.path, req.params, wait_ms=req.wait_ms, principal=principal
@@ -2716,7 +2750,7 @@ def arena_http_request(
     metadata and digests only — never request or response bodies."""
     record = _active_arena_or_error(instance_id)
     _require_binding(principal, instance_id, bindings.CAP_EXEC)
-    _research_probe_gate(principal, instance_id, req.hypothesis_id, "http_request")
+    research_scope.probe_gate(principal, instance_id, req.hypothesis_id, "http_request")
     return _execute_and_record_http(record, req, principal)
 
 
@@ -2913,7 +2947,7 @@ class HttpReplayRequest(BaseModel):
     a replay always produces a new linked transaction."""
 
     # R1: research-mode arenas require agents to cite an open hypothesis.
-    hypothesis_id: str | None = Field(default=None, min_length=1, max_length=64)
+    hypothesis_id: str | None = Field(default=None, min_length=1, max_length=80)
     replace_params: bool = False
     credential_source_digest: str | None = Field(default=None, pattern=r"^sha256:[0-9a-f]{64}$")
     credential_header_names: list[str] = Field(default_factory=list, max_length=16)
@@ -2986,7 +3020,7 @@ def replay_arena_http_transaction(
     immutable and the new record links to it via `replay_of`."""
     record = _active_arena_or_error(instance_id)
     _require_binding(principal, instance_id, bindings.CAP_EXEC)
-    _research_probe_gate(principal, instance_id, req.hypothesis_id, "http_replay")
+    research_scope.probe_gate(principal, instance_id, req.hypothesis_id, "http_replay")
     _, stored = _comparison_transaction(instance_id, digest, principal)
     sreq = stored.get("request") or {}
     merged_headers = {key.lower(): (key, value)
@@ -3139,7 +3173,7 @@ def exec_in_arena(
     # D1: an agent may only exec on an arena it is bound to. Checked before node
     # enumeration so an unbound agent can't probe another arena's node names.
     binding = _require_binding(principal, instance_id, bindings.CAP_EXEC)
-    _research_probe_gate(principal, instance_id, req.hypothesis_id, "exec")
+    research_scope.probe_gate(principal, instance_id, req.hypothesis_id, "exec")
     # Server-side foothold-scope for the attacker stance (the gateway also screens
     # this client-side; the orchestrator is now authoritative — D1). A None-stance
     # (own-sandbox) binding and operator callers are unrestricted.
@@ -3531,7 +3565,7 @@ def recent_activity(minutes: int = Query(default=60, ge=5, le=1440),
 
 
 def _board_snapshot() -> dict:
-    return board.build(db, _arena_binding_events, _stringify_now())
+    return board.build(db, _stringify_now())
 
 
 def _stringify_now() -> str:
@@ -3735,30 +3769,6 @@ def announce_agent_session(
 # flags). A scenario plants KNOWN vulnerabilities; the agent's goal is to
 # DISCOVER them. The manifest is operator-only ground truth; an attacker
 # self-reports findings, scored by CWE + node match against the hidden manifest.
-OPERATOR_ROLES = ("admin", "operator")
-
-
-def _require_operator(principal: Principal) -> None:
-    """Reveal/score endpoints expose ground truth — agents must not reach them."""
-    if principal.role not in OPERATOR_ROLES:
-        raise HTTPException(
-            status_code=403, detail="operator or admin role required"
-        )
-
-
-# --- Agent ↔ arena bindings (server-enforced key↔arena binding, D1) ----------
-# An `agent` key may only DRIVE an arena (exec / report findings / configure the
-# victim) it holds an active binding to, and only within the stance the binding
-# grants. Operators/admins manage every arena and bypass. State is event-backed
-# (bindings.py derives it from agent_binding / agent_binding_revoked events).
-# See ROADMAP §2.1 D1 + ADR-0005.
-
-def _arena_binding_events(instance_id: str) -> list[dict]:
-    return db.list_events(
-        instance_id, limit=bindings.BINDING_EVENT_WINDOW, types=bindings.BINDING_EVENT_TYPES
-    )
-
-
 def _agent_deploy_refused(status: int, code: str, message: str):
     return HTTPException(status_code=status, detail={"code": code, "message": message})
 
@@ -3769,9 +3779,10 @@ def _agent_deploy_kill_switch() -> dict | None:
     return events[0] if events else None
 
 
-def _agent_deploy_gate(principal: Principal, scenario: str) -> None:
+def _agent_deploy_gate(principal: Principal, scenario: str) -> str:
     """F4 admission for an agent ``POST /deploy`` (quota is checked later, in
-    the same transaction as the audit record). Order: feature off → stance →
+    the same transaction as the audit record). Returns the arena of the grant that
+    permits it. Order: feature off → stance →
     allowlist, so a disabled install answers without looking at grants."""
     if principal.role != "agent":
         raise HTTPException(status_code=403, detail="operator or admin role required")
@@ -3796,6 +3807,8 @@ def _agent_deploy_gate(principal: Principal, scenario: str) -> None:
     if scenario not in config.AGENT_DEPLOY_SCENARIOS:
         raise _agent_deploy_refused(403, "scenario_not_allowlisted",
                                     f"scenario {scenario!r} is not on the agent deploy allowlist")
+    return next(e["lab_id"] for e in lineage if e["type"] == bindings.BINDING_GRANT
+                and (e["payload"] or {}).get("agent_name") == principal.name)
 
 
 class AgentDeploySwitchRequest(BaseModel):
@@ -3866,58 +3879,6 @@ def _carry_over_bindings(instance_id: str, scenario: str) -> list[dict]:
     return carried
 
 
-def _require_binding(principal: Principal, instance_id: str, capability: str) -> dict | None:
-    """Gate an agent-driven arena action. Operators/admins bypass (return None);
-    an `agent` principal must hold an active binding to `instance_id` whose stance
-    permits `capability`, else 403. Returns the binding so the caller can apply
-    stance-specific node-scope (e.g. attacker → foothold-only exec)."""
-    if principal.role in OPERATOR_ROLES:
-        return None
-    binding = bindings.binding_for(_arena_binding_events(instance_id), principal.name)
-    if binding is None:
-        raise HTTPException(
-            status_code=403,
-            detail=(
-                "this agent key is not bound to this arena — an operator must grant "
-                "a binding (POST /arenas/{id}/bindings) or the agent must have "
-                "deployed the arena itself"
-            ),
-        )
-    if binding.get("paused"):
-        # P2-11 kill-switch / pause: reversible operator halt. 423 Locked — the
-        # binding still exists (so it's distinct from a 403 revoke) but is frozen
-        # until the operator resumes it.
-        raise HTTPException(
-            status_code=423,
-            detail=(
-                "this agent's binding is paused by the operator — actions are "
-                "halted until it is resumed (POST /arenas/{id}/bindings/{agent}/resume)"
-            ),
-        )
-    if not bindings.stance_permits(binding.get("stance"), capability):
-        raise HTTPException(
-            status_code=403,
-            detail=(
-                f"the bound stance {binding.get('stance')!r} may not "
-                f"{capability!r} on this arena"
-            ),
-        )
-    return binding
-
-
-def _require_arena_member(principal: Principal, instance_id: str) -> dict | None:
-    """Gate an arena-scoped read (status, events) or the agent's own telemetry
-    (FR-04). Operators/admins bypass (return None); an `agent` principal must
-    hold a binding to `instance_id` in any stance, else 403. Not capability-gated
-    and allowed while paused: a pause halts actions, not reads (bindings.py)."""
-    if principal.role in OPERATOR_ROLES:
-        return None
-    binding = bindings.binding_for(_arena_binding_events(instance_id), principal.name)
-    if binding is None:
-        raise HTTPException(status_code=403, detail="agent is not bound to this arena")
-    return binding
-
-
 class RuntimeOperation(BaseModel):
     state: str
     reason: str
@@ -3955,7 +3916,7 @@ def runtime_capabilities(instance_id: str, principal: Principal = Depends(requir
         raise HTTPException(status_code=404, detail="Arena not found")
     binding = None
     if principal.role == "agent":
-        binding = bindings.binding_for(_arena_binding_events(instance_id), principal.name)
+        binding = db.get_binding(instance_id, principal.name)
         if binding is None:
             raise HTTPException(status_code=403, detail="agent is not bound to this arena")
     provider = arena.get("effective_provider") or arena.get("provider") or "unknown"
@@ -4211,7 +4172,7 @@ async def connect_forward(websocket: WebSocket, instance_id: str, forward_id: st
             if not db.forward_stream_valid(forward_id):
                 break
             if principal.role == "agent":
-                current = bindings.binding_for(_arena_binding_events(instance_id), principal.name)
+                current = db.get_binding(instance_id, principal.name)
                 if (current is None or current.get("paused")
                         or current.get("ts") != row["binding_generation"]):
                     break
@@ -4306,7 +4267,7 @@ def extend_arena(instance_id: str, req: ExtendRequest,
 @app.get("/arenas/{instance_id}/digest")
 def arena_digest(instance_id: str, principal: Principal = Depends(require_principal)):
     """F3: a bounded (≤ 2048 bytes) research digest — arena state, time and
-    budget left, cycle count, hypothesis and finding counts, the last few
+    budget left, cycle count, the campaign's hypothesis and finding counts, the last few
     activity lines and up to three next steps. Deterministic, built from the
     audit stream; an agent sees only its FR-04-visible events and no verdicts."""
     arena = db.get_deployment(instance_id)
@@ -4315,7 +4276,10 @@ def arena_digest(instance_id: str, principal: Principal = Depends(require_princi
     binding = _require_arena_member(principal, instance_id)
     agent = principal.role not in OPERATOR_ROLES
     stance = binding.get("stance") if binding else None
-    findings = db.list_events(instance_id, limit=None, types=("finding",))
+    campaign = db.campaign_of(instance_id)
+    owned = {"campaign_id": campaign["campaign_id"]} if campaign else None
+    findings = (db.read_events(**owned) if owned
+                else db.list_events(instance_id, limit=None, types=("finding",)))
     activity = db.list_events(instance_id, limit=50,
                               types=research_digest.MEANINGFUL_TYPES)
     sessions = db.list_events(instance_id, limit=None, types=("agent_session",))
@@ -4325,334 +4289,18 @@ def arena_digest(instance_id: str, principal: Principal = Depends(require_princi
     can_extend = (not agent) or bool(
         binding and not binding.get("paused")
         and bindings.stance_permits(stance, bindings.CAP_EXTEND))
-    research = _research_summary(instance_id, arena)
+    research = research_scope.summary(instance_id, arena)
     in_use = (research["research_mode"] or research["sweep_count"]
               or research["hypotheses"]["open"] or research["hypotheses"]["tested"])
     doc = research_digest.build(
         arena=arena, budget=db.budget_status(instance_id),
         finding_events=findings, activity_events=activity,
         session_count=len(sessions), now=db_now(),
-        verdicts=None if agent else _latest_finding_verdicts(instance_id),
+        verdicts=None if agent else db.finding_verdicts(
+            **(owned or {"arena_id": instance_id})),
         can_extend=can_extend, research=research if in_use else None,
     )
     return Response(content=research_digest.render(doc), media_type="application/json")
-
-
-# --- Research integrity layer (work order 2026-11-18, phase 2) ---------------
-# Opt-in per arena through the operator-set `research_mode` flag (default off).
-# State is append-only audit events; every check-then-append goes through
-# `Database.guarded_append`, so concurrent probes cannot overspend a budget.
-
-def _research_refused(exc: research_integrity.ResearchRefused) -> HTTPException:
-    return HTTPException(status_code=exc.status, detail=exc.detail())
-
-
-def _research_mode(instance_id: str) -> bool:
-    """Newest operator `research_mode` event wins; no event means off."""
-    events = db.list_events(instance_id, limit=1, types=(research_integrity.MODE_EVENT,))
-    return bool(events and (events[0].get("payload") or {}).get("enabled") is True)
-
-
-def _research_lineage(record: dict) -> str:
-    """R2: the program lineage a finding is deduplicated within. An operator may
-    name one when enabling research mode (so builds of the same program share
-    it); otherwise a registered scenario id, else the arena alone."""
-    events = db.list_events(record["id"], limit=1, types=(research_integrity.MODE_EVENT,))
-    named = (events[0].get("payload") or {}).get("lineage") if events else None
-    if named:
-        return f"program:{named}"
-    scenario = record.get("scenario")
-    if scenario and scenario in scenarios.scenario_ids():
-        return f"scenario:{scenario}"
-    return f"arena:{record['id']}"
-
-
-def _research_guarded(instance_id: str, decide):
-    try:
-        return db.guarded_append(f"research\x1f{instance_id}", decide)
-    except research_integrity.ResearchRefused as exc:
-        raise _research_refused(exc) from exc
-
-
-def _research_probe_gate(principal: Principal, instance_id: str,
-                         hypothesis_id: str | None, action: str) -> None:
-    """R1: in a research-mode arena an agent's probe (exec, HTTP request or
-    replay, browser visit, PoC job) must cite an open hypothesis with budget
-    left; the probe is charged before it runs. Operators and arenas with
-    research mode off are unaffected."""
-    if principal.role in OPERATOR_ROLES or not _research_mode(instance_id):
-        return
-    if not hypothesis_id:
-        raise HTTPException(status_code=422, detail={
-            "code": "hypothesis_required",
-            "message": "research mode is on: cite a registered hypothesis_id "
-                       "(POST /arenas/{id}/hypotheses)"})
-
-    def decide(read):
-        research_integrity.require_not_shelved(
-            read(lab_id=instance_id, types=research_integrity.LEDGER_EVENT_TYPES))
-        views = research_integrity.hypothesis_views(
-            read(lab_id=instance_id, types=research_integrity.HYPOTHESIS_EVENT_TYPES))
-        research_integrity.require_probe_allowed(views, hypothesis_id)
-        return [(instance_id, principal.name, research_integrity.HYPOTHESIS_PROBE,
-                 {"hypothesis_id": hypothesis_id, "action": action})], None
-
-    _research_guarded(instance_id, decide)
-
-
-class ResearchModeRequest(BaseModel):
-    model_config = {"extra": "forbid"}
-
-    enabled: bool
-    reason: str = Field(min_length=1, max_length=500)
-    # R2: arenas naming the same lineage share one fingerprint store (e.g. the
-    # vulnerable and the backported build of one program).
-    lineage: str | None = Field(default=None, pattern=r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$")
-
-
-@app.post("/arenas/{instance_id}/research-mode")
-def set_research_mode(instance_id: str, req: ResearchModeRequest,
-                      principal: Principal = Depends(require_principal)):
-    """Operator opt-in for the research integrity layer on one arena."""
-    _require_operator(principal)
-    if db.get_deployment(instance_id) is None:
-        raise HTTPException(status_code=404, detail="Arena not found")
-    db.record_event(instance_id, research_integrity.MODE_EVENT,
-                    {"enabled": req.enabled, "reason": req.reason, "lineage": req.lineage},
-                    actor=principal.name)
-    return {"arena_id": instance_id, "research_mode": req.enabled,
-            "lineage": _research_lineage(db.get_deployment(instance_id))}
-
-
-@app.get("/research/hypothesis-schema")
-def hypothesis_schema(principal: Principal = Depends(require_principal)):
-    """R1: the JSON schema every hypothesis contract is validated against."""
-    return research_integrity.hypothesis_json_schema()
-
-
-@app.post("/arenas/{instance_id}/hypotheses", status_code=201)
-def register_hypothesis(instance_id: str, body: dict = Body(...),
-                        principal: Principal = Depends(require_principal)):
-    """R1: register a hypothesis contract. A contract missing any required field
-    is refused with the field named; an id already used on this arena is 409."""
-    if db.get_deployment(instance_id) is None:
-        raise HTTPException(status_code=404, detail="Arena not found")
-    _require_binding(principal, instance_id, bindings.CAP_EXEC)
-    try:
-        contract = research_integrity.validate_contract(body)
-    except research_integrity.ResearchRefused as exc:
-        raise _research_refused(exc) from exc
-    digest = research_integrity.contract_digest(contract)
-
-    def decide(read):
-        research_integrity.require_not_shelved(
-            read(lab_id=instance_id, types=research_integrity.LEDGER_EVENT_TYPES))
-        views = research_integrity.hypothesis_views(
-            read(lab_id=instance_id, types=research_integrity.HYPOTHESIS_EVENT_TYPES))
-        if contract["id"] in views:
-            raise research_integrity.ResearchRefused(
-                "hypothesis_exists", f"hypothesis {contract['id']!r} is already registered")
-        return [(instance_id, principal.name, research_integrity.HYPOTHESIS_REGISTERED,
-                 {"schema": research_integrity.HYPOTHESIS_SCHEMA, "contract": contract,
-                  "contract_digest": digest})], None
-
-    _research_guarded(instance_id, decide)
-    return {"arena_id": instance_id, "id": contract["id"], "status": "open",
-            "contract_digest": digest, "research_mode": _research_mode(instance_id)}
-
-
-@app.get("/arenas/{instance_id}/hypotheses")
-def list_hypotheses(instance_id: str, principal: Principal = Depends(require_principal)):
-    """R1: every hypothesis on the arena with its status, outcome and probe use."""
-    if db.get_deployment(instance_id) is None:
-        raise HTTPException(status_code=404, detail="Arena not found")
-    _require_arena_member(principal, instance_id)
-    views = research_integrity.hypothesis_views(db.list_events(
-        instance_id, limit=None, types=research_integrity.HYPOTHESIS_EVENT_TYPES))
-    return {"arena_id": instance_id, "research_mode": _research_mode(instance_id),
-            "counts": research_integrity.hypothesis_counts(views),
-            "hypotheses": list(views.values())}
-
-
-class HypothesisTestedRequest(BaseModel):
-    model_config = {"extra": "forbid"}
-
-    contract_id: str = Field(min_length=1, max_length=64)
-    outcome: Literal[research_integrity.OUTCOMES]  # type: ignore[valid-type]
-    note: str | None = Field(default=None, max_length=1024)
-    finding_ids: list[str] = Field(default_factory=list, max_length=20)
-
-    @field_validator("finding_ids")
-    @classmethod
-    def _finding_id_shape(cls, values: list[str]) -> list[str]:
-        if any(not re.fullmatch(r"[0-9a-f]{12}", v) for v in values):
-            raise ValueError("finding_ids must be 12-hex finding ids")
-        return values
-
-
-@app.post("/arenas/{instance_id}/hypotheses/{hypothesis_id}/tested")
-def mark_hypothesis_tested(instance_id: str, hypothesis_id: str,
-                           req: HypothesisTestedRequest,
-                           principal: Principal = Depends(require_principal)):
-    """R1: the only way to mark a hypothesis tested. The body must repeat the
-    registered contract id; a hypothesis is closed once and stays closed."""
-    if db.get_deployment(instance_id) is None:
-        raise HTTPException(status_code=404, detail="Arena not found")
-    _require_binding(principal, instance_id, bindings.CAP_EXEC)
-    if req.contract_id != hypothesis_id:
-        raise HTTPException(status_code=422, detail={
-            "code": "contract_id_mismatch",
-            "message": "contract_id must equal the hypothesis id being marked tested"})
-
-    def decide(read):
-        views = research_integrity.hypothesis_views(
-            read(lab_id=instance_id, types=research_integrity.HYPOTHESIS_EVENT_TYPES))
-        view = views.get(hypothesis_id)
-        if view is None:
-            raise research_integrity.ResearchRefused(
-                "unknown_hypothesis", f"hypothesis {hypothesis_id!r} is not registered",
-                status=404)
-        if view["status"] != "open":
-            raise research_integrity.ResearchRefused(
-                "hypothesis_closed", f"hypothesis {hypothesis_id!r} is already tested")
-        return [(instance_id, principal.name, research_integrity.HYPOTHESIS_TESTED,
-                 {"hypothesis_id": hypothesis_id,
-                  "contract_digest": view["contract_digest"], "outcome": req.outcome,
-                  "note": req.note, "finding_ids": req.finding_ids})], view
-
-    view = _research_guarded(instance_id, decide)
-    return {"arena_id": instance_id, "id": hypothesis_id, "status": "tested",
-            "outcome": req.outcome, "probes_used": view["probes_used"]}
-
-
-def _research_summary(instance_id: str, record: dict) -> dict:
-    """R4: the arena's research state — mode, lineage, ledger and hypotheses."""
-    state = research_integrity.ledger(db.list_events(
-        instance_id, limit=None, types=research_integrity.LEDGER_EVENT_TYPES))
-    views = research_integrity.hypothesis_views(db.list_events(
-        instance_id, limit=None, types=research_integrity.HYPOTHESIS_EVENT_TYPES))
-    outcomes: dict[str, int] = {}
-    for view in views.values():
-        if view["outcome"]:
-            outcomes[view["outcome"]] = outcomes.get(view["outcome"], 0) + 1
-    return {"arena_id": instance_id, "research_mode": _research_mode(instance_id),
-            "lineage": _research_lineage(record), **state,
-            "hypotheses": {**research_integrity.hypothesis_counts(views),
-                           "outcomes": outcomes}}
-
-
-@app.get("/arenas/{instance_id}/research")
-def research_ledger(instance_id: str, principal: Principal = Depends(require_principal)):
-    """R4: the saturation ledger — research status (active/shelved, with reason
-    and reopen triggers), planned-vs-reviewed coverage, hypotheses by status and
-    the sweeps with their source and yield."""
-    record = db.get_deployment(instance_id)
-    if record is None:
-        raise HTTPException(status_code=404, detail="Arena not found")
-    _require_arena_member(principal, instance_id)
-    return _research_summary(instance_id, record)
-
-
-@app.post("/arenas/{instance_id}/sweeps", status_code=201)
-def record_sweep(instance_id: str, req: research_integrity.Sweep,
-                 principal: Principal = Depends(require_principal)):
-    """R4: record one sweep's source and coverage. Its yield is derived from the
-    arena's findings no earlier sweep counted (R2 duplicates excluded); a yield
-    the sweeper reports is kept as ``reported_yield``. Two consecutive zero-yield
-    sweeps with >= 80% of planned surfaces reviewed shelve the arena's research
-    in the same serialized step; a shelved arena takes no more sweeps."""
-    record = db.get_deployment(instance_id)
-    if record is None:
-        raise HTTPException(status_code=404, detail="Arena not found")
-    _require_binding(principal, instance_id, bindings.CAP_EXEC)
-    sweep = req.model_dump(by_alias=True)
-
-    def decide(read):
-        events = read(lab_id=instance_id, types=research_integrity.YIELD_EVENT_TYPES)
-        ledger_events = [e for e in events if e["type"] != research_integrity.FINDING_EVENT]
-        research_integrity.require_not_shelved(ledger_events)
-        payload = research_integrity.sweep_payload(sweep, events)
-        appends = [(instance_id, principal.name, research_integrity.SWEEP_EVENT, payload)]
-        after = research_integrity.ledger(
-            [{"type": research_integrity.SWEEP_EVENT, "payload": payload,
-              "actor": principal.name, "ts": None}] + ledger_events)
-        if research_integrity.should_shelve(after):
-            appends.append((instance_id, "system", research_integrity.SHELVED_EVENT,
-                            research_integrity.shelve_payload(after)))
-        return appends, (payload, len(appends) == 2)
-
-    payload, shelved = _research_guarded(instance_id, decide)
-    if payload.get("yield_disagrees"):
-        logger.info(f"Arena {instance_id} sweep reported yield {payload['reported_yield']} "
-                    f"but its findings derive {payload['yield']}")
-    if shelved:
-        logger.info(f"Arena {instance_id} research shelved as saturated")
-    return {"recorded": True, "shelved_by_this_sweep": shelved,
-            "sweep": {key: payload[key] for key in
-                      ("yield", "yield_source", "reported_yield", "yield_disagrees")
-                      if key in payload},
-            **_research_summary(instance_id, record)}
-
-
-class ReopenRequest(BaseModel):
-    model_config = {"extra": "forbid"}
-
-    trigger: Literal[research_integrity.REOPEN_TRIGGERS]  # type: ignore[valid-type]
-    detail: str = Field(min_length=1, max_length=500,
-                        description="what is new: commit, CVE id, primitive, config or model")
-
-
-@app.post("/arenas/{instance_id}/research/reopen")
-def reopen_research(instance_id: str, req: ReopenRequest,
-                    principal: Principal = Depends(require_principal)):
-    """R4: operator reopens a shelved arena, naming the new input that justifies
-    another pass. The zero-yield streak restarts; coverage is kept."""
-    _require_operator(principal)
-    record = db.get_deployment(instance_id)
-    if record is None:
-        raise HTTPException(status_code=404, detail="Arena not found")
-
-    def decide(read):
-        state = research_integrity.ledger(
-            read(lab_id=instance_id, types=research_integrity.LEDGER_EVENT_TYPES))
-        if state["status"] != "shelved":
-            raise research_integrity.ResearchRefused("not_shelved",
-                                                     "the arena's research is not shelved")
-        return [(instance_id, principal.name, research_integrity.REOPENED_EVENT,
-                 {"trigger": req.trigger, "detail": req.detail})], None
-
-    _research_guarded(instance_id, decide)
-    return _research_summary(instance_id, record)
-
-
-@app.post("/arenas/{instance_id}/dedup/lookup")
-def dedup_lookup(instance_id: str, req: research_integrity.RootCause,
-                 principal: Principal = Depends(require_principal)):
-    """R2: check a root cause against this arena's lineage *before* probing.
-    Returns the fingerprint and every earlier finding sharing it, each with the
-    relation a new report would get. Read-only. Agents need a binding and an
-    arena in research mode; matches carry ids only, never titles or verdicts."""
-    record = db.get_deployment(instance_id)
-    if record is None:
-        raise HTTPException(status_code=404, detail="Arena not found")
-    _require_arena_member(principal, instance_id)
-    if principal.role not in OPERATOR_ROLES and not _research_mode(instance_id):
-        raise HTTPException(status_code=409, detail={
-            "code": "research_mode_off",
-            "message": "dedup lookup is available to agents only in research mode"})
-    lineage = _research_lineage(record)
-    fp = research_integrity.fingerprint(req.model_dump())
-    events = db.list_events(limit=None, types=("finding",))
-    matches = research_integrity.lineage_matches(events, lineage, fp["fingerprint"])
-    would_be = research_integrity.classify(matches, fp["oracle_digest"])
-    return {"lineage": lineage, "fingerprint": fp["fingerprint"],
-            "oracle_digest": fp["oracle_digest"], "normalised": fp["normalised"],
-            **would_be,
-            "matches": [research_integrity.match_view(m, fp["oracle_digest"])
-                        for m in matches],
-            # Advisory: same bug family in other words. Consider variant_of.
-            "similar": research_integrity.similar_findings(
-                events, lineage, fp["normalised"], fp["fingerprint"])}
 
 
 @app.post("/arenas/{instance_id}/budget/policy")
@@ -4679,7 +4327,7 @@ def get_arena_budget(instance_id: str, principal: Principal = Depends(require_pr
     if db.get_deployment(instance_id) is None:
         raise HTTPException(status_code=404, detail="Arena not found")
     if principal.role == "agent":
-        binding = bindings.binding_for(_arena_binding_events(instance_id), principal.name)
+        binding = db.get_binding(instance_id, principal.name)
         if binding is None:
             raise HTTPException(status_code=403, detail="agent is not bound to this arena")
     return db.budget_status(instance_id)
@@ -4960,7 +4608,7 @@ def arena_agent_connection(
     _require_operator(principal)
     if not db.get_deployment(instance_id):
         raise HTTPException(status_code=404, detail="Arena not found")
-    binding = bindings.binding_for(_arena_binding_events(instance_id), agent_name)
+    binding = db.get_binding(instance_id, agent_name)
     sessions = db.list_events(instance_id, limit=None, types=("agent_session",))
     mine = [event for event in sessions if event.get("actor") == agent_name]
     first = min(mine, key=lambda event: event.get("ts") or "") if mine else None
@@ -4985,7 +4633,7 @@ def list_bindings(instance_id: str, principal: Principal = Depends(require_princ
     _require_operator(principal)
     if not db.get_deployment(instance_id):
         raise HTTPException(status_code=404, detail="Arena not found")
-    return {"bindings": bindings.active_bindings(_arena_binding_events(instance_id))}
+    return {"bindings": db.list_bindings(instance_id)}
 
 
 @app.delete("/arenas/{instance_id}/bindings/{agent_name}")
@@ -4997,7 +4645,7 @@ def revoke_binding(
     _require_operator(principal)
     if not db.get_deployment(instance_id):
         raise HTTPException(status_code=404, detail="Arena not found")
-    if bindings.binding_for(_arena_binding_events(instance_id), agent_name) is None:
+    if db.get_binding(instance_id, agent_name) is None:
         return {"revoked": False, "detail": "no active binding for that agent"}
     db.record_event(
         instance_id, bindings.BINDING_REVOKE,
@@ -5022,10 +4670,10 @@ def pause_binding(
     _require_operator(principal)
     if not db.get_deployment(instance_id):
         raise HTTPException(status_code=404, detail="Arena not found")
-    events = _arena_binding_events(instance_id)
-    if bindings.binding_for(events, agent_name) is None:
+    binding = db.get_binding(instance_id, agent_name)
+    if binding is None:
         raise HTTPException(status_code=404, detail="no active binding for that agent")
-    if bindings.is_paused(events, agent_name):
+    if binding["paused"]:
         return {"paused": True, "agent_name": agent_name, "detail": "already paused"}
     db.record_event(
         instance_id, bindings.BINDING_PAUSE,
@@ -5049,10 +4697,10 @@ def resume_binding(
     _require_operator(principal)
     if not db.get_deployment(instance_id):
         raise HTTPException(status_code=404, detail="Arena not found")
-    events = _arena_binding_events(instance_id)
-    if bindings.binding_for(events, agent_name) is None:
+    binding = db.get_binding(instance_id, agent_name)
+    if binding is None:
         raise HTTPException(status_code=404, detail="no active binding for that agent")
-    if not bindings.is_paused(events, agent_name):
+    if not binding["paused"]:
         return {"paused": False, "agent_name": agent_name, "detail": "not paused"}
     db.record_event(
         instance_id, bindings.BINDING_RESUME,
@@ -6633,7 +6281,7 @@ def setup_finish(instance_id: str, principal: Principal = Depends(require_princi
     _close_setup_egress(instance_id, record, sess)
     # Drop the configurator capability before the engagement: revoke any binding
     # granted for this session (ADR-0007 hard privilege boundary, D1).
-    for b in bindings.active_bindings(_arena_binding_events(instance_id)):
+    for b in db.list_bindings(instance_id):
         if b.get("stance") == "configurator" and b.get("session_id") == sess["session_id"]:
             db.record_event(
                 instance_id, bindings.BINDING_REVOKE,
@@ -6672,90 +6320,6 @@ def _finding_events(instance_id: str) -> list[dict]:
     return db.list_events(lab_id=instance_id, limit=None, types=("finding",))
 
 
-def _find_finding_event(finding_id: str) -> dict | None:
-    """Newest finding event with this id across all arenas (events are newest-first)."""
-    for event in db.list_events(limit=None, types=("finding",)):
-        if (event.get("payload") or {}).get("finding_id") == finding_id:
-            return event
-    return None
-
-
-_FINDING_VERDICT_KEYS = ("verdict", "reason_code", "validator_id",
-                         "validator_version", "action_digest",
-                         "observation_digest", "control_digest")
-
-
-def _finding_target_identity(arena_id: str) -> dict:
-    """Whitelisted, operator-safe target identity for one arena."""
-    try:
-        recipe = db.get_lifecycle_recipe(arena_id)
-    except (ValueError, RuntimeError):
-        logger.warning("[%s] lifecycle recipe unreadable; identity unknown", arena_id)
-        recipe = None
-    if not recipe:
-        return {"known": False, "scenario": None, "provider": None,
-                "recipe_digest": None, "images": {}}
-    images = {}
-    for node in recipe.get("nodes") or []:
-        source = node.get("source") or {}
-        images[node.get("name")] = {
-            "image": node.get("image"),
-            "image_pinned": bool(node.get("image_pinned")),
-            "source_repo": source.get("repo"),
-            "source_ref": source.get("ref"),
-        }
-    return {"known": True, "scenario": recipe.get("scenario_name"),
-            "provider": recipe.get("effective_provider"),
-            "recipe_digest": recipe.get("recipe_digest"), "images": images}
-
-
-def _finding_member_view(event: dict) -> dict:
-    payload = event.get("payload") or {}
-    verdict = payload.get("validation") or {}
-    identity = _finding_target_identity(event.get("lab_id"))
-    return {"finding_id": payload.get("finding_id"), "arena_id": event.get("lab_id"),
-            "scenario": identity.get("scenario"), "title": payload.get("title"),
-            "cwe": payload.get("cwe"), "reported_at": event.get("ts"),
-            "actor": event.get("actor"), "variant_of": payload.get("variant_of"),
-            "verdict": {key: verdict.get(key) for key in _FINDING_VERDICT_KEYS},
-            "identity": identity}
-
-
-def _finding_group_outcome(members: list[dict]) -> dict:
-    counts = {"confirmed": 0, "refuted": 0, "inconclusive": 0,
-              "infrastructure_failure": 0}
-    validators = set()
-    for member in members:
-        verdict = member["verdict"]
-        counts[verdict["verdict"] if verdict.get("verdict") in counts
-               else "inconclusive"] += 1
-        if verdict.get("verdict"):
-            validators.add((verdict.get("validator_id"),
-                            verdict.get("validator_version")))
-    comparable = len(validators) <= 1
-    digests = {member["identity"]["recipe_digest"] for member in members}
-    if any(not member["identity"]["known"] for member in members):
-        identity_match = "unknown"
-    else:
-        identity_match = "same_recipe" if len(digests) == 1 else "different_recipe"
-    reference, variants = members[0], members[1:]
-    reference_verdict = reference["verdict"].get("verdict")
-    if len(members) < 2 or reference_verdict is None \
-            or any(not member["identity"]["known"] for member in members):
-        outcome = "unknown"
-    elif not comparable or counts["infrastructure_failure"]:
-        outcome = "inconclusive"
-    elif any(m["verdict"].get("verdict") == "confirmed" for m in variants):
-        outcome = "still_observed"
-    elif reference_verdict == "confirmed" and any(
-            m["verdict"].get("verdict") == "refuted" for m in variants):
-        outcome = "disappeared_under_controls"
-    else:
-        outcome = "inconclusive"
-    return {"outcome": outcome, "validator_comparable": comparable,
-            "identity_match": identity_match, "counts": counts}
-
-
 def _arena_manifest(record: dict) -> list[dict]:
     """Return truth pinned at deployment; consult the mutable registry only for
     legacy records predating lifecycle recipes."""
@@ -6768,24 +6332,6 @@ def _arena_manifest(record: dict) -> list[dict]:
             logger.exception("[%s] pinned scenario recipe failed validation", record.get("id"))
             return []
     return scenarios.scenario_manifest(record.get("scenario")) or []
-
-
-def _latest_finding_verdicts(instance_id: str) -> dict[str, str]:
-    """Newest operator verdict per finding id.
-
-    Events are returned newest-first, so ``setdefault`` makes the ordering
-    deterministic even when two database timestamps have identical precision.
-    """
-    verdicts: dict[str, str] = {}
-    for event in db.list_events(
-        lab_id=instance_id, limit=None, types=("finding_verification",)
-    ):
-        payload = event.get("payload") or {}
-        finding_id = payload.get("finding_id")
-        verdict = payload.get("verdict")
-        if finding_id and verdict:
-            verdicts.setdefault(finding_id, verdict)
-    return verdicts
 
 
 # Container ports we prefer to probe when a victim publishes several (a web
@@ -7339,14 +6885,14 @@ def _record_finding(instance_id, record, req: "FindingRequest", *, actor: str,
     there is no manifest — those run in *discovery mode*: the finding is recorded
     and ack'd but never scored by CWE (crash-oracle + operator verification carry
     the evidence instead)."""
-    research = _research_mode(instance_id)
+    research = research_scope.mode(research_scope.of(instance_id))
     if research and req.root_cause is None:
         raise HTTPException(status_code=422, detail={
             "code": "root_cause_required",
             "message": "research mode is on: a finding states its root_cause "
                        "(invariant, owner_lifetime, source, sink, missing_check, oracle)"})
     manifest = _arena_manifest(record)
-    verdicts = _latest_finding_verdicts(instance_id)
+    verdicts = db.finding_verdicts(arena_id=instance_id)
     claimed = {
         (e.get("payload") or {}).get("matched_vuln_id")
         for e in _finding_events(instance_id)
@@ -7393,7 +6939,7 @@ def _record_finding(instance_id, record, req: "FindingRequest", *, actor: str,
 
     research_key = None
     if req.variant_of:
-        referenced = _find_finding_event(req.variant_of)
+        referenced = finding_groups.find_event(req.variant_of)
         if referenced is None:
             raise HTTPException(status_code=422, detail="unknown variant_of finding")
         research_key = ((referenced.get("payload") or {}).get("research_key")
@@ -7454,43 +7000,43 @@ def _record_finding(instance_id, record, req: "FindingRequest", *, actor: str,
         if missing and (validation or {}).get("confirmed") is True:
             payload["validation"] = research_integrity.downgrade(
                 validation, "causality_incomplete", missing_causality=missing)
-    if req.root_cause is None:
-        db.record_event(instance_id, "finding", payload, actor=actor)
-        return finding_id
-    lineage = _research_lineage(record)
-    payload["root_cause"] = {**research_integrity.fingerprint(req.root_cause.model_dump()),
-                             "lineage": lineage}
-    if not research:
-        db.record_event(instance_id, "finding", payload, actor=actor)
-        return finding_id
-
-    def decide(read):
-        # Relation, linkage and the duplicate downgrade are decided under the
-        # lineage lock, so two racing reports of one bug cannot both be
-        # `independent`.
-        root = payload["root_cause"]
-        events = read(types=("finding",))
-        matches = research_integrity.lineage_matches(events, lineage, root["fingerprint"])
-        dedup = research_integrity.classify(matches, root["oracle_digest"])
-        payload["dedup"] = {**dedup, "lineage": lineage}
-        similar = research_integrity.similar_findings(
-            events, lineage, root["normalised"], root["fingerprint"],
-            exclude_finding_id=finding_id)
-        if similar:  # advisory, kept for operator review
-            payload["dedup"]["similar"] = similar
-        related = dedup["related_finding_id"]
-        if related and not req.variant_of:
-            related_payload = next((e.get("payload") or {} for e in events
-                                    if (e.get("payload") or {}).get("finding_id") == related), {})
-            payload["research_key"] = related_payload.get("research_key") or related
-        if dedup["relation"] == research_integrity.DUPLICATE and (
-                payload["validation"] or {}).get("confirmed") is True:
-            payload["validation"] = research_integrity.downgrade(
-                payload["validation"], "duplicate_finding", duplicate_of=related)
-        return [(instance_id, actor, "finding", payload)], None
-
-    db.guarded_append(f"fingerprint\x1f{lineage}", decide)
+    with research_scope.guard(instance_id) as (scope, session):
+        # Relation, linkage and the duplicate downgrade are decided under the lock,
+        # so two racing reports of one bug cannot both be `independent`.
+        if req.root_cause is not None:
+            lineage = research_scope.lineage(scope, record)
+            root = payload["root_cause"] = {
+                **research_integrity.fingerprint(req.root_cause.model_dump()), "lineage": lineage}
+            if research:
+                if scope.campaign is None:  # lone arenas can share a scenario lineage
+                    db.lock(session, f"fingerprint\x1f{lineage}")
+                _relate_finding(payload, root, research_scope.comparable_findings(
+                    scope, lineage, session), explicit_variant=bool(req.variant_of))
+        db.append_event(session, instance_id, "finding", payload, actor=actor)
     return finding_id
+
+
+def _relate_finding(payload: dict, root: dict, events: list[dict], *,
+                    explicit_variant: bool) -> None:
+    """R2: record how a report relates to earlier ones; a duplicate loses its
+    confirmation."""
+    matches = research_integrity.lineage_matches(events, None, root["fingerprint"])
+    dedup = research_integrity.classify(matches, root["oracle_digest"])
+    payload["dedup"] = {**dedup, "lineage": root["lineage"]}
+    similar = research_integrity.similar_findings(
+        events, None, root["normalised"], root["fingerprint"],
+        exclude_finding_id=payload["finding_id"])
+    if similar:  # advisory, kept for operator review
+        payload["dedup"]["similar"] = similar
+    related = dedup["related_finding_id"]
+    if related and not explicit_variant:
+        related_payload = next((e.get("payload") or {} for e in events
+                                if (e.get("payload") or {}).get("finding_id") == related), {})
+        payload["research_key"] = related_payload.get("research_key") or related
+    if dedup["relation"] == research_integrity.DUPLICATE and (
+            payload["validation"] or {}).get("confirmed") is True:
+        payload["validation"] = research_integrity.downgrade(
+            payload["validation"], "duplicate_finding", duplicate_of=related)
 
 
 class VerifyFindingRequest(BaseModel):
@@ -7519,8 +7065,8 @@ def _evidence_resolves(arena_id: str, digest: str) -> bool:
 def _check_causality_refs(principal: Principal, instance_id: str,
                           causality: "research_integrity.Causality | None") -> None:
     """R3: every causality part must cite a digest that resolves in an arena the
-    caller may read (its own by default; an agent needs a binding to any other,
-    e.g. the fixed-build arena). Claims about a container are not evidence."""
+    caller may read (its own by default; for any other, e.g. the fixed-build arena,
+    an agent needs a binding or the same campaign). Claims about a container are not evidence."""
     if causality is None:
         return
     for name, ref in research_integrity.causality_refs(causality.model_dump()):
@@ -7530,8 +7076,9 @@ def _check_causality_refs(principal: Principal, instance_id: str,
                 raise HTTPException(status_code=422, detail={
                     "code": "causality_evidence_unresolved", "part": name,
                     "message": f"{name}: arena {arena_id!r} not found"})
-            if principal.role not in OPERATOR_ROLES and bindings.binding_for(
-                    _arena_binding_events(arena_id), principal.name) is None:
+            if (principal.role not in OPERATOR_ROLES
+                    and db.get_binding(arena_id, principal.name) is None
+                    and not research_scope.same_campaign(instance_id, arena_id)):
                 raise HTTPException(status_code=422, detail={
                     "code": "causality_evidence_unresolved", "part": name,
                     "message": f"{name}: not bound to arena {arena_id!r}"})
@@ -7565,28 +7112,10 @@ def get_finding_group(finding_id: str,
                       principal: Principal = Depends(require_principal)):
     """Operator-only cross-arena view of a finding and its linked variants."""
     _require_operator(principal)
-    group = _finding_group(finding_id)
+    group = finding_groups.find_group(finding_id)
     if group is None:
         raise HTTPException(status_code=404, detail="finding not found")
     return group
-
-
-def _finding_group(finding_id: str) -> dict | None:
-    """A finding and every variant linked to it, across arenas; None if unknown."""
-    event = _find_finding_event(finding_id)
-    if event is None:
-        return None
-    root = (event.get("payload") or {}).get("research_key") or finding_id
-    members = []
-    for candidate in db.list_events(limit=None, types=("finding",)):
-        payload = candidate.get("payload") or {}
-        if payload.get("research_key") == root or payload.get("finding_id") == root:
-            members.append(_finding_member_view(candidate))
-    members.sort(key=lambda member: (member["finding_id"] != root,
-                                     member["reported_at"] or ""))
-    return {"schema": "nidavellir/finding-group/v1", "research_key": root,
-            "reference_finding_id": root, "members": members,
-            "comparison": _finding_group_outcome(members)}
 
 
 def _review_finding(instance_id: str, finding_id: str) -> dict:
@@ -7642,7 +7171,8 @@ def verify_finding(
             raise HTTPException(status_code=422, detail="Refutation requires resolved, passed prerequisite controls and linked evidence")
     _check_causality_refs(principal, instance_id, req.causality)
     supplied = req.causality.model_dump(exclude_none=True) if req.causality else None
-    if req.verdict == "confirmed" and _research_mode(instance_id):
+    if req.verdict == "confirmed" and research_scope.mode(
+            research_scope.of(instance_id)):
         missing = research_integrity.causality_missing(finding.get("causality"), supplied)
         if missing:
             raise HTTPException(status_code=422, detail={
@@ -7714,7 +7244,7 @@ def _writeup_view(instance_id: str, finding: dict, role: str) -> dict:
         lab_id=instance_id, limit=None, types=("finding_writeup",)))
     verified = None
     if role == "operator":
-        verdict = _latest_finding_verdicts(instance_id).get(finding.get("finding_id"))
+        verdict = db.finding_verdicts(arena_id=instance_id).get(finding.get("finding_id"))
         verified = verdict != "refuted" and (
             verdict == "confirmed" or (finding.get("validation") or {}).get("confirmed") is True)
     return {**current, "finding_id": finding.get("finding_id"),
@@ -8472,7 +8002,7 @@ def review_source_site(session_id: str, site_key: str, req: SourceSiteReview,
     return _source_review(lambda: source_review.record_review(
         db, session_id, site_key, state=req.state, note=req.note,
         finding_id=req.finding_id, actor=principal.name,
-        finding_exists=lambda finding_id: _find_finding_event(finding_id) is not None))
+        finding_exists=lambda finding_id: finding_groups.find_event(finding_id) is not None))
 
 
 @app.get("/research/review-sessions/{session_id}/fix-links/{link_id}")
@@ -8484,136 +8014,7 @@ def get_source_review_fix_link(session_id: str, link_id: str,
     return _source_review(lambda: source_review.fix_link(db, session_id, link_id))
 
 
-# --- Research campaigns (NV-14, slice 1) -------------------------------------
-# Operator-only groups of NV-11 finding groups with an append-only disclosure
-# state. No arena, no execution, no budget. Design: NV-14 in TODO.md.
-
-def _campaign(operation):
-    try:
-        return operation()
-    except campaigns.CampaignError as exc:
-        status = {"not-found": 404, "integrity": 409, "unavailable": 409}.get(exc.code, 422)
-        raise HTTPException(status_code=status, detail=str(exc)) from exc
-
-
-def _finding_poc(finding_id: str) -> str | None:
-    event = _find_finding_event(finding_id)
-    poc = ((event or {}).get("payload") or {}).get("poc")
-    return poc if isinstance(poc, str) and poc else None
-
-
-def _campaign_artifact(arena_id: str, digest: str) -> dict | None:
-    """Whether a verdict digest still resolves in a live store, and which one."""
-    try:
-        return {"store": "validation-evidence",
-                "body": validation_evidence.get(arena_id, digest)}
-    except validation_evidence.ValidationEvidenceError:
-        pass
-    try:
-        http_transactions.get(arena_id, digest)
-    except (http_transactions.HttpTransactionError, ValueError):
-        return None
-    # Captured requests carry account credentials: the digest is cited, never the body.
-    return {"store": "http-transactions", "body": None}
-
-
-class CampaignCreate(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    name: str = Field(min_length=1, max_length=120)
-    product: str = Field(min_length=1, max_length=120)
-    note: str | None = Field(default=None, max_length=2000)
-
-
-class CampaignFinding(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    finding_id: str = Field(min_length=12, max_length=12)
-
-
-class CampaignDisclosure(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    state: Literal["internal", "reported", "fixed", "published", "regressed"]
-    note: str | None = Field(default=None, max_length=2000)
-    reference: str | None = Field(default=None, max_length=120)
-
-
-@app.post("/research/campaigns", status_code=201)
-def create_research_campaign(req: CampaignCreate,
-                             principal: Principal = Depends(require_principal)):
-    _require_operator(principal)
-    created = _campaign(lambda: campaigns.create_campaign(
-        db, name=req.name, product=req.product, note=req.note, actor=principal.name))
-    return campaigns.campaign_summary(db, created["campaign_id"], find_group=_finding_group)
-
-
-@app.get("/research/campaigns")
-def list_research_campaigns(before: int | None = Query(default=None, ge=1),
-                            limit: int = Query(default=25, ge=1, le=100),
-                            principal: Principal = Depends(require_principal)):
-    _require_operator(principal)
-    return campaigns.list_campaigns(db, before=before, limit=limit)
-
-
-@app.get("/research/campaigns/{campaign_id}")
-def get_research_campaign(campaign_id: str,
-                          principal: Principal = Depends(require_principal)):
-    """Finding groups with identities by verdict, evidence outcome and disclosure state."""
-    _require_operator(principal)
-    return _campaign(lambda: campaigns.campaign_summary(
-        db, campaign_id, find_group=_finding_group))
-
-
-@app.post("/research/campaigns/{campaign_id}/findings")
-def add_research_campaign_finding(campaign_id: str, req: CampaignFinding,
-                                  principal: Principal = Depends(require_principal)):
-    """Add the whole finding group of ``finding_id``; a repeat changes nothing."""
-    _require_operator(principal)
-    result = _campaign(lambda: campaigns.add_finding(
-        db, campaign_id, req.finding_id, actor=principal.name, find_group=_finding_group))
-    return {**result, "campaign": campaigns.campaign_summary(
-        db, campaign_id, find_group=_finding_group)}
-
-
-@app.post("/research/campaigns/{campaign_id}/findings/{research_key}/disclosure")
-def record_research_campaign_disclosure(campaign_id: str, research_key: str,
-                                        req: CampaignDisclosure,
-                                        principal: Principal = Depends(require_principal)):
-    _require_operator(principal)
-    _campaign(lambda: campaigns.record_disclosure(
-        db, campaign_id, research_key, state=req.state, note=req.note,
-        reference=req.reference, actor=principal.name))
-    return campaigns.campaign_summary(db, campaign_id, find_group=_finding_group)
-
-
-class CampaignBundle(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    include_poc: bool = False
-    include_evidence: bool = False
-
-
-@app.post("/research/campaigns/{campaign_id}/findings/{research_key}/bundles", status_code=201)
-def generate_research_campaign_bundle(campaign_id: str, research_key: str,
-                                      req: CampaignBundle,
-                                      principal: Principal = Depends(require_principal)):
-    """Build and store a disclosure bundle for one finding group. Nothing is sent."""
-    _require_operator(principal)
-    return _campaign(lambda: campaigns.generate_bundle(
-        db, campaign_id, research_key, include_poc=req.include_poc,
-        include_evidence=req.include_evidence, actor=principal.name,
-        find_group=_finding_group, find_poc=_finding_poc,
-        resolve_artifact=_campaign_artifact))
-
-
-@app.get("/research/campaigns/{campaign_id}/bundles/{digest}")
-def get_research_campaign_bundle(campaign_id: str, digest: str,
-                                 principal: Principal = Depends(require_principal)):
-    """The bundle file, byte for byte as stored: its SHA-256 is its digest."""
-    _require_operator(principal)
-    content = _campaign(lambda: campaigns.get_bundle_bytes(db, campaign_id, digest))
-    if "sha256:" + hashlib.sha256(content).hexdigest() != digest:  # read after verify
-        raise HTTPException(status_code=409, detail="disclosure bundle integrity check failed")
-    return Response(content=content, media_type="application/json",
-                    headers={"X-Bundle-Digest": digest})
-
+app.include_router(research_routes.router)  # hypotheses, sweeps, dedup, campaigns
 
 if __name__ == "__main__":
     import uvicorn

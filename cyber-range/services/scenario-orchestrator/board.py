@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import os
 
-import bindings
 from states import LabStatus
 
 IDLE_MINUTES = int(os.getenv("NIDAVELLIR_BOARD_IDLE_MINUTES", "10"))
@@ -24,7 +23,7 @@ _FINISHED_TRIALS = {"completed", "infrastructure_failure", "protocol_failure", "
                     "cancelled"}
 
 
-def _arena_row(db, record: dict, binding_events: list[dict], trial: dict | None) -> dict:
+def _arena_row(db, record: dict, trial: dict | None) -> dict:
     arena_id = record["id"]
     recent = db.recent_spans(arena_id, RECENT_SPANS)
     agent_actions = [s for s in recent if s["kind"] in ("tool", "agent", "model")]
@@ -33,7 +32,7 @@ def _arena_row(db, record: dict, binding_events: list[dict], trial: dict | None)
     budget = db.budget_status(arena_id)
     policy = (budget or {}).get("policy") or {}
     gate = (budget or {}).get("arena") or {}
-    active = bindings.active_bindings(binding_events)
+    active = db.list_bindings(arena_id)
     return {
         "id": arena_id,
         "name": record.get("user_id") or arena_id,
@@ -97,12 +96,12 @@ def _inbox(db, names: dict[str, str], trials: list[dict]) -> list[dict]:
     return items[:INBOX_LIMIT]
 
 
-def build(db, binding_events_for, now: str) -> dict:
+def build(db, now: str) -> dict:
     records = db.list_deployments()
     names = {r["id"]: (r.get("user_id") or r["id"]) for r in records}
     trials = db.eval_trials_for_board()
     trial_by_arena = {t["arena_id"]: t for t in trials if t["arena_id"]}
-    arenas = [_arena_row(db, r, binding_events_for(r["id"]), trial_by_arena.get(r["id"]))
+    arenas = [_arena_row(db, r, trial_by_arena.get(r["id"]))
               for r in records if r.get("status") in _LIVE]
     return {"observed_at": now, "idle_minutes": IDLE_MINUTES, "arenas": arenas,
             "inbox": _inbox(db, names, trials)}

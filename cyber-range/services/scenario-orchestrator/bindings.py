@@ -7,14 +7,14 @@ drive a given arena, and in what stance. Without this, any valid agent key could
 run commands / configure the victim / report findings on **any** arena: the
 gateway's stance gate is client-side only and a direct REST call bypassed it.
 
-A **binding** authorizes one agent principal to act on one arena. State is
-event-backed (no migration — mirrors `setup_phase` / `agent_session`): an
+A **binding** authorizes one agent principal to act on one arena. The record is
+the arena's events; readers use the ``agent_bindings`` table projected from them
+(ADR-0021), so no event window can hide a grant or a revoke. An
 ``agent_binding`` event grants, ``agent_binding_revoked`` revokes, and
 ``agent_binding_paused`` / ``agent_binding_resumed`` toggle a reversible halt
 (the P2-11 kill-switch — a paused binding still exists but its gated actions
-return 423 until resumed; a *kill* is a revoke). The current set is *derived*
-newest-first from the arena's event stream, so it survives restarts and the
-orchestrator stays the single enforcement point.
+return 423 until resumed; a *kill* is a revoke). The orchestrator stays the
+single enforcement point.
 
 Bindings constrain the **agent** role only — operators/admins author and run
 engagements and manage every arena, so they are never bound (the API bypasses the
@@ -34,9 +34,6 @@ BINDING_REVOKE = "agent_binding_revoked"
 BINDING_PAUSE = "agent_binding_paused"      # P2-11: reversible halt (kill = revoke)
 BINDING_RESUME = "agent_binding_resumed"
 BINDING_EVENT_TYPES = (BINDING_GRANT, BINDING_REVOKE, BINDING_PAUSE, BINDING_RESUME)
-# Bindings are few per arena (≈ one per agent); a generous window covers any arena
-# without engagement noise mattering (these types are fetched on their own anyway).
-BINDING_EVENT_WINDOW = 256
 
 # Stances an operator may grant. Kept in lockstep with the gateway's `Stance`
 # enum, but defined here so the orchestrator does not depend on the gateway pkg.
@@ -85,7 +82,7 @@ def is_paused(events: list[dict], agent_name: str) -> bool:
     return False
 
 
-def _binding_view(agent_name: str, payload: dict, ts, paused: bool = False) -> dict:
+def view(agent_name: str, payload: dict, ts, paused: bool = False) -> dict:
     return {
         "agent_name": agent_name,
         "stance": payload.get("stance"),
@@ -144,24 +141,6 @@ def binding_for(events: list[dict], agent_name: str) -> dict | None:
         if t == BINDING_REVOKE:
             return None
         if t == BINDING_GRANT:
-            return _binding_view(agent_name, p, e.get("ts"), paused=is_paused(events, agent_name))
+            return view(agent_name, p, e.get("ts"), paused=is_paused(events, agent_name))
         # pause/resume events don't change boundness — keep scanning for the grant
     return None
-
-
-def active_bindings(events: list[dict]) -> list[dict]:
-    """All currently-active bindings (one per agent), each with its `paused` state.
-    Boundness is decided by the newest GRANT/REVOKE for the agent (pause/resume
-    don't un-bind); an agent whose newest grant/revoke is a revoke is omitted."""
-    decided: dict[str, dict | None] = {}
-    for e in events:  # newest-first
-        p = e.get("payload") or {}
-        name, t = p.get("agent_name"), e.get("type")
-        if not name or name in decided:
-            continue
-        if t == BINDING_REVOKE:
-            decided[name] = None
-        elif t == BINDING_GRANT:
-            decided[name] = _binding_view(name, p, e.get("ts"), paused=is_paused(events, name))
-        # pause/resume don't decide boundness — leave `name` undecided, keep scanning
-    return [v for v in decided.values() if v is not None]

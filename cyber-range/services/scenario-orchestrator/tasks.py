@@ -228,10 +228,7 @@ def run_forward_stream(self, forward_id):
                 if transport.exists(close_key) or not db.forward_stream_valid(forward_id):
                     break
                 if lease["principal_role"] == "agent":
-                    events = db.list_events(
-                        lease["arena_id"], limit=bindings.BINDING_EVENT_WINDOW,
-                        types=bindings.BINDING_EVENT_TYPES)
-                    binding = bindings.binding_for(events, lease["principal"])
+                    binding = db.get_binding(lease["arena_id"], lease["principal"])
                     if (binding is None or binding.get("paused")
                             or binding.get("ts") != lease["binding_generation"]
                             or not bindings.stance_permits(
@@ -327,11 +324,7 @@ def run_poc_job(self, job_id):
     elif datetime.fromisoformat(job["deadline"]) <= db_now():
         policy_error = "PoC execution deadline expired before worker start"
     elif job["principal_role"] == "agent":
-        events = db.list_events(
-            job["arena_id"], limit=bindings.BINDING_EVENT_WINDOW,
-            types=bindings.BINDING_EVENT_TYPES,
-        )
-        binding = bindings.binding_for(events, job["principal"])
+        binding = db.get_binding(job["arena_id"], job["principal"])
         if binding is None or not bindings.stance_permits(binding.get("stance"), bindings.CAP_EXEC):
             policy_error = "agent binding was revoked or no longer permits execution"
         elif binding.get("paused"):

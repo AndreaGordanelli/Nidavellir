@@ -139,11 +139,30 @@ def migrate(url: str) -> list[str]:
         if revision is None and app_tables:
             logger.warning("unversioned database with %d application tables: adopting",
                            len(app_tables))
-            return adopt_unversioned(engine)
-        command.upgrade(_alembic_config(url), "head")
-        return [f"upgrade {revision or 'empty'} -> {head_revision()}"]
+            actions = adopt_unversioned(engine)
+        else:
+            command.upgrade(_alembic_config(url), "head")
+            actions = [f"upgrade {revision or 'empty'} -> {head_revision()}"]
+        return actions + prepare_research(engine)
     finally:
         engine.dispose()
+
+
+def prepare_research(engine) -> list[str]:
+    """Fill the research tables from the recorded events (ADR-0021). Here and not in
+    a revision, because an adopted database is stamped without running revisions."""
+    import campaign_membership  # noqa: PLC0415
+    from sqlalchemy.orm import Session  # noqa: PLC0415
+
+    with Session(engine) as session:
+        result = campaign_membership.prepare(session)
+        session.commit()
+    if not result or not (result["joined"] or result["unassigned"]):
+        return []
+    return [f"research import: {len(result['joined'])} arenas joined "
+            f"{len(set(result['joined'].values()))} campaigns",
+            *(f"research import: arena {item['arena_id']} left unassigned ({item['reason']})"
+              for item in result["unassigned"])]
 
 
 def schema_check_required(url: str, env=None) -> bool:

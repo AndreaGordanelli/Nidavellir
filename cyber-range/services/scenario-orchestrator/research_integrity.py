@@ -3,9 +3,9 @@ Research integrity layer (work order 2026-11-18, phase 2).
 
 Makes the *record* enforce the research method instead of trusting the agent
 to follow it. Pure logic only: the API layer owns authorization, persistence
-(append-only audit events, serialized by ``Database.guarded_append``) and the
-per-arena ``research_mode`` opt-in. Nothing here changes behaviour for an arena
-whose operator has not switched research mode on.
+(append-only audit events, serialized by ``research_scope.guard``) and the
+``research_mode`` opt-in of a campaign or lone arena (ADR-0021). Nothing here changes
+behaviour where the operator has not switched research mode on.
 
 R1 — hypothesis contract: a probe in research mode must cite a registered,
      still-open hypothesis whose declared ``probe_budget`` is not spent.
@@ -36,7 +36,6 @@ MODE_EVENT = "research_mode"
 HYPOTHESIS_REGISTERED = "hypothesis_registered"
 HYPOTHESIS_TESTED = "hypothesis_tested"
 HYPOTHESIS_PROBE = "hypothesis_probe"
-HYPOTHESIS_EVENT_TYPES = (HYPOTHESIS_REGISTERED, HYPOTHESIS_TESTED, HYPOTHESIS_PROBE)
 
 
 class ResearchRefused(Exception):
@@ -78,7 +77,7 @@ class HypothesisContract(BaseModel):
     model_config = ConfigDict(extra="forbid", title="Nidavellir research hypothesis")
 
     id: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$",
-                    description="Caller-chosen id, unique per arena")
+                    description="Caller-chosen id, unique per campaign")
     source: Literal[SOURCES]  # type: ignore[valid-type]
     provenance: Text = Field(description="Commit, advisory or citation the idea comes from")
     preconditions: list[Text] = Field(min_length=1, max_length=20,
@@ -131,55 +130,17 @@ def validate_contract(raw) -> dict:
     return contract.model_dump()
 
 
-def hypothesis_views(events: list[dict]) -> dict[str, dict]:
-    """Current state per hypothesis id from newest-first hypothesis events.
-    Status is ``open`` until a ``hypothesis_tested`` event closes it."""
-    views: dict[str, dict] = {}
-    for event in reversed(events):
-        payload = event.get("payload") or {}
-        kind = event.get("type")
-        if kind == HYPOTHESIS_REGISTERED:
-            contract = payload.get("contract") or {}
-            hid = contract.get("id")
-            if hid and hid not in views:
-                views[hid] = {"id": hid, "status": "open", "outcome": None,
-                              "source": contract.get("source"),
-                              "probe_budget": contract.get("probe_budget"),
-                              "probes_used": 0,
-                              "contract_digest": payload.get("contract_digest"),
-                              "registered_by": event.get("actor"),
-                              "registered_at": event.get("ts"), "contract": contract}
-        elif kind == HYPOTHESIS_PROBE:
-            view = views.get(payload.get("hypothesis_id"))
-            if view is not None:
-                view["probes_used"] += 1
-        elif kind == HYPOTHESIS_TESTED:
-            view = views.get(payload.get("hypothesis_id"))
-            if view is not None and view["status"] == "open":
-                view.update(status="tested", outcome=payload.get("outcome"),
-                            tested_by=event.get("actor"), tested_at=event.get("ts"))
-    return views
-
-
-def hypothesis_counts(views: dict[str, dict]) -> dict:
-    counts = {"open": 0, "tested": 0}
-    for view in views.values():
-        counts[view["status"]] = counts.get(view["status"], 0) + 1
-    return counts
-
-
-def require_probe_allowed(views: dict[str, dict], hypothesis_id: str) -> dict:
+def require_probe_allowed(view: dict | None, hypothesis_id: str) -> dict:
     """The probe gate: the cited hypothesis exists, is open and has budget."""
-    view = views.get(hypothesis_id)
     if view is None:
         raise ResearchRefused("unknown_hypothesis",
-                              f"hypothesis {hypothesis_id!r} is not registered on this arena; "
+                              f"hypothesis {hypothesis_id!r} is not registered here; "
                               "POST /arenas/{id}/hypotheses first", status=404)
     if view["status"] != "open":
         raise ResearchRefused("hypothesis_closed",
                               f"hypothesis {hypothesis_id!r} is already tested "
                               f"({view['outcome']}); register a new one")
-    if view["probes_used"] >= (view["probe_budget"] or 0):
+    if view["probes_used"] >= view["probe_budget"]:
         raise ResearchRefused("probe_budget_exhausted",
                               f"hypothesis {hypothesis_id!r} spent its probe_budget of "
                               f"{view['probe_budget']}; mark it tested or register a new one",
@@ -245,14 +206,15 @@ def fingerprint(root_cause: dict) -> dict:
     }
 
 
-def lineage_matches(finding_events: list[dict], lineage: str, fp: str,
+def lineage_matches(finding_events: list[dict], lineage: str | None, fp: str,
                     exclude_finding_id: str | None = None) -> list[dict]:
-    """Earlier findings of ``lineage`` with fingerprint ``fp``, oldest first."""
+    """Earlier findings with fingerprint ``fp``, oldest first. ``lineage`` None: the
+    events are already the ones to compare with (a campaign's)."""
     matches = []
     for event in reversed(finding_events):
         payload = event.get("payload") or {}
         root = payload.get("root_cause") or {}
-        if (root.get("lineage") == lineage and root.get("fingerprint") == fp
+        if (lineage in (None, root.get("lineage")) and root.get("fingerprint") == fp
                 and payload.get("finding_id") != exclude_finding_id):
             matches.append({"finding_id": payload.get("finding_id"),
                             "arena_id": event.get("lab_id"),
@@ -288,7 +250,7 @@ def similarity(left: dict, right: dict) -> dict:
     return {"score": round(sum(parts.values()) / len(SIMILAR_PARTS), 3), "parts": parts}
 
 
-def similar_findings(finding_events: list[dict], lineage: str, normalised: dict,
+def similar_findings(finding_events: list[dict], lineage: str | None, normalised: dict,
                      fingerprint: str, exclude_finding_id: str | None = None,
                      threshold: float = SIMILAR_THRESHOLD,
                      limit: int = SIMILAR_LIMIT) -> list[dict]:
@@ -298,7 +260,8 @@ def similar_findings(finding_events: list[dict], lineage: str, normalised: dict,
     for event in finding_events:
         payload = event.get("payload") or {}
         root = payload.get("root_cause") or {}
-        if (root.get("lineage") != lineage or root.get("fingerprint") == fingerprint
+        if (not root or lineage not in (None, root.get("lineage"))
+                or root.get("fingerprint") == fingerprint
                 or payload.get("finding_id") in (None, exclude_finding_id)):
             continue
         result = similarity(normalised, root.get("normalised") or {})
@@ -474,7 +437,9 @@ def _surface(name: str) -> str:
 
 def ledger(events: list[dict]) -> dict:
     """The saturation ledger from newest-first ledger events. Coverage is
-    cumulative; the zero-yield streak restarts when the arena is reopened."""
+    cumulative; the zero-yield streak restarts when the research is reopened. A
+    shelved scope takes no sweep, so one recorded after a shelving came from an arena
+    that was not yet in this campaign: research went on, and the scope is active."""
     planned: set[str] = set()
     reviewed: set[str] = set()
     sweeps: list[dict] = []
@@ -492,6 +457,7 @@ def ledger(events: list[dict]) -> dict:
                 entry["reported_yield"] = payload.get("reported_yield")
             sweeps.append(entry)
             streak = streak + 1 if payload.get("yield") == 0 else 0
+            status = "active"
         elif kind == SHELVED_EVENT:
             status, shelved = "shelved", {**payload, "ts": event.get("ts")}
         elif kind == REOPENED_EVENT:
@@ -530,6 +496,6 @@ def require_not_shelved(events: list[dict]) -> None:
     if state["status"] == "shelved":
         raise ResearchRefused(
             "research_shelved",
-            "the arena is shelved as saturated (" + state["shelved"]["reason"] + "); an "
+            "this research is shelved as saturated (" + state["shelved"]["reason"] + "); an "
             "operator reopens it on a new commit, CVE, primitive, configuration or model",
             reopen_on=list(REOPEN_TRIGGERS))

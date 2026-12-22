@@ -298,6 +298,126 @@ class Event(Base):
     )
 
 
+# --- Research records (ADR-0021, RE-01) ---------------------------------------
+# These rows are a projection of the append-only events: ``projection.py`` writes
+# them in the transaction that appends the event, and can rebuild them all from
+# the stream. Nothing else writes them.
+
+
+class Campaign(Base):
+    """The owner of a research effort. Arenas are places where some of it ran."""
+
+    __tablename__ = "campaigns"
+
+    id: Mapped[str] = mapped_column(Text, primary_key=True)
+    name: Mapped[str] = mapped_column(Text, nullable=False)
+    product: Mapped[str] = mapped_column(Text, nullable=False)
+    note: Mapped[str | None] = mapped_column(Text)
+    # The deduplication lineage arenas named before campaigns owned research
+    # ("program:<name>" or "scenario:<id>"); one campaign per lineage.
+    lineage: Mapped[str | None] = mapped_column(Text, unique=True)
+    research_mode: Mapped[int] = mapped_column(Integer, nullable=False, default=0,
+                                               server_default="0")
+    created_by: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+
+
+class CampaignArena(Base):
+    """An arena belongs to at most one campaign, and joins it once."""
+
+    __tablename__ = "campaign_arenas"
+
+    arena_id: Mapped[str] = mapped_column(Text, primary_key=True)
+    campaign_id: Mapped[str] = mapped_column(Text, nullable=False, index=True)
+    source: Mapped[str] = mapped_column(Text, nullable=False)  # launch|reset|operator|import|…
+    joined_by: Mapped[str] = mapped_column(Text, nullable=False)
+    joined_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+
+
+class Hypothesis(Base):
+    """``id`` is the event that registered it. ``scope`` is the campaign id, or
+    ``arena:<id>`` while the arena has no campaign; ``key`` is unique within it."""
+
+    __tablename__ = "hypotheses"
+    __table_args__ = (
+        UniqueConstraint("scope", "key", name="uq_hypothesis_scope_key"),
+        Index("ix_hypotheses_arena", "arena_id"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
+    scope: Mapped[str] = mapped_column(Text, nullable=False)
+    key: Mapped[str] = mapped_column(Text, nullable=False)
+    campaign_id: Mapped[str | None] = mapped_column(Text)
+    arena_id: Mapped[str] = mapped_column(Text, nullable=False)  # where it was registered
+    contract_id: Mapped[str] = mapped_column(Text, nullable=False)
+    contract: Mapped[str] = mapped_column(Text, nullable=False)  # JSON text
+    contract_digest: Mapped[str | None] = mapped_column(Text)
+    source: Mapped[str | None] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(Text, nullable=False)  # open|tested
+    outcome: Mapped[str | None] = mapped_column(Text)
+    note: Mapped[str | None] = mapped_column(Text)
+    probe_budget: Mapped[int] = mapped_column(Integer, nullable=False)
+    probes_used: Mapped[int] = mapped_column(Integer, nullable=False)
+    registered_by: Mapped[str] = mapped_column(Text, nullable=False)
+    registered_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    tested_by: Mapped[str | None] = mapped_column(Text)
+    tested_at: Mapped[datetime | None] = mapped_column(DateTime)
+
+
+class Finding(Base):
+    """What lists, joins and deduplication need; the report itself stays in the
+    immutable ``finding`` event named by ``event_id``."""
+
+    __tablename__ = "findings"
+    __table_args__ = (
+        Index("ix_findings_arena", "arena_id"),
+        Index("ix_findings_campaign", "campaign_id", "event_id"),
+        Index("ix_findings_research_key", "research_key"),
+        Index("ix_findings_fingerprint", "fingerprint"),
+    )
+
+    id: Mapped[str] = mapped_column(Text, primary_key=True)
+    event_id: Mapped[int] = mapped_column(Integer, nullable=False, unique=True)
+    arena_id: Mapped[str] = mapped_column(Text, nullable=False)
+    campaign_id: Mapped[str | None] = mapped_column(Text)
+    research_key: Mapped[str] = mapped_column(Text, nullable=False)
+    title: Mapped[str | None] = mapped_column(Text)
+    cwe: Mapped[str | None] = mapped_column(Text)
+    severity: Mapped[str | None] = mapped_column(Text)
+    actor: Mapped[str] = mapped_column(Text, nullable=False)
+    manual: Mapped[int] = mapped_column(Integer, nullable=False)
+    lineage: Mapped[str | None] = mapped_column(Text)
+    fingerprint: Mapped[str | None] = mapped_column(Text)
+    relation: Mapped[str | None] = mapped_column(Text)
+    operator_verdict: Mapped[str | None] = mapped_column(Text)
+    reported_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+
+
+class AgentBinding(Base):
+    """The newest grant of one agent on one arena, with its pause and revoke."""
+
+    __tablename__ = "agent_bindings"
+
+    arena_id: Mapped[str] = mapped_column(Text, primary_key=True)
+    agent_name: Mapped[str] = mapped_column(Text, primary_key=True)
+    grant_event_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    granted_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    grant_payload: Mapped[str] = mapped_column(Text, nullable=False)  # JSON text, the grant's payload
+    paused: Mapped[int] = mapped_column(Integer, nullable=False)
+    revoked: Mapped[int] = mapped_column(Integer, nullable=False)
+
+
+class ProjectionState(Base):
+    """Which projection version filled the tables above, and from how much."""
+
+    __tablename__ = "projection_state"
+
+    name: Mapped[str] = mapped_column(Text, primary_key=True)
+    version: Mapped[int] = mapped_column(Integer, nullable=False)
+    events: Mapped[int] = mapped_column(Integer, nullable=False)
+    rebuilt_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+
+
 class AgentBuild(Base):
     __tablename__ = "agent_builds"
     id: Mapped[str] = mapped_column(Text, primary_key=True)
