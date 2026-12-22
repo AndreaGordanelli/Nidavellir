@@ -212,6 +212,10 @@ def test_direction_and_http_tool_proxies(client, upstream):  # noqa: F811
         ("POST", f"{arena}/directions", "/arenas/a1/directions", {"kind": "focus", "text": "t"}),
         ("POST", f"{BASE}/{CID}/directions", f"/research/campaigns/{CID}/directions", {"kind": "focus"}),
         ("POST", "/api/console/directions/7/close", "/directions/7/close", None),
+        ("POST", f"{BASE}/{CID}/sources", f"/research/campaigns/{CID}/sources", {"name": "app"}),
+        ("POST", f"{BASE}/{CID}/sources/a b/unpin",
+         f"/research/campaigns/{CID}/sources/a%20b/unpin", None),
+        ("POST", f"{BASE}/{CID}/code/read", f"/research/campaigns/{CID}/code/read", {"path": "a"}),
         ("POST", f"{arena}/steps/9/link", "/arenas/a1/steps/9/link", {"hypothesis_id": "H"}),
         ("POST", f"{arena}/http/accounts", "/arenas/a1/http/accounts", {"name": "alice"}),
         ("DELETE", f"{arena}/http/accounts/alice b", "/arenas/a1/http/accounts/alice%20b", None))

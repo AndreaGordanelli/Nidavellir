@@ -1920,6 +1920,27 @@ Operators only. Evaluation arenas answer 409.
 Values are never returned. `http/request` and `replay` accept `account` or
 `without_account` from operators.
 
+## Code workspace (RE-04)
+
+**Pins.** `GET /research/checkouts` lists the provisioned checkouts and why one cannot be
+used. `POST /research/campaigns/{id}/sources` with `{name, checkout, ref, rule_pack?}` pins
+a commit; the same name again moves it, and `POST .../sources/{name}/unpin` withdraws it.
+`GET .../sources` returns the pins with the map of opened files per area (`source`, `under`,
+`limit`). Operators only.
+
+**Lookups.** `POST /research/campaigns/{id}/code/{op}` for operators and
+`POST /arenas/{id}/code/{op}` for a bound researcher take the same bodies:
+
+| `op` | Body, besides `source?`, `hypothesis_id?` | Answer |
+|---|---|---|
+| `search` | `query` or `rule`, `regex`, `ignore_case`, `paths` (8), `offset`, `ref` | 50 lines a page, `total`, `next_offset` |
+| `read` | `path`, `start`, `lines` (400), `ref` | the lines with their `blob` and `commit`, or a directory's entries |
+| `history` | `path`, `offset`, `ref` | 50 commits a page |
+| `compare` | `from_ref`, `to_ref`, `path`, `offset` | changed files, or the patch of one file |
+
+`ref` defaults to the pinned commit. Each lookup is a step with `tool: "code"`. A refused
+lookup answers 422 with the reason; an arena without a campaign answers 409 `no_campaign`.
+
 ## Testing with mock mode
 
 When `MOCK_MODE=true`, deployments simulate infrastructure without real provisioning:

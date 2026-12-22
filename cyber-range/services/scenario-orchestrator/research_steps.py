@@ -15,7 +15,7 @@ from auth import Principal
 from database import Database, _stringify
 from models import Finding, FindingEvidence, Hypothesis, ResearchStep
 
-TOOLS = ("http", "exec", "browser", "poc", "file")
+TOOLS = ("http", "exec", "browser", "poc", "file", "code")
 RESULTS = ("ok", "failed", "running")
 # Why a step has no hypothesis, in words the operator can act on.
 UNLINKED = {"none": "The action named no hypothesis.",
@@ -36,7 +36,9 @@ def record_failure(instance_id: str, principal: Principal, tool: str, *, node: s
 
 def view(step: ResearchStep, hypothesis_key: str | None) -> dict:
     return {
-        "id": step.id, "tool": step.tool, "arena_id": step.arena_id,
+        "id": step.id, "tool": step.tool,
+        # An operator reads code from the campaign, not from an arena.
+        "arena_id": None if step.arena_id.startswith(projection.CAMPAIGN_SCOPE) else step.arena_id,
         "campaign_id": step.campaign_id, "actor": step.actor, "actor_kind": step.actor_kind,
         "hypothesis_id": hypothesis_key, "hypothesis_basis": step.basis,
         "hypothesis_note": UNLINKED.get(step.basis), "node": step.node, "method": step.method,

@@ -131,6 +131,33 @@ def mark_hypothesis_tested(ctx: GatewayContext, arena_id: str, hypothesis_id: st
     return result
 
 
+def code_sources(ctx: GatewayContext, arena_id: str, source: str | None = None,
+                 under: str | None = None) -> dict:
+    """RE-04: the pinned sources and the map of what was opened."""
+    _guard(ctx, "code_sources")
+    result = ctx.client.code_sources(ctx.session.api_key, arena_id, source, under)
+    _trace(ctx, "code_sources", {"source": source, "under": under}, ok=True, arena_id=arena_id)
+    return result
+
+
+def code_lookup(ctx: GatewayContext, arena_id: str, op: str, **fields) -> dict:
+    """RE-04: search, read, history or compare, on the commit the operator pinned."""
+    tool = f"code_{op}"
+    _guard(ctx, tool)
+    body = {key: value for key, value in fields.items() if value is not None}
+    try:
+        result = ctx.client.code_lookup(ctx.session.api_key, arena_id, op, body)
+    except Exception:
+        _trace(ctx, tool, body, ok=False, arena_id=arena_id)
+        raise
+    _trace(ctx, tool, body, ok=True, arena_id=arena_id)
+    if "text" in result:  # numbered, so that a claim can cite the line
+        first = result["start"]
+        result["text"] = "\n".join(f"{number:>6}  {line}" for number, line in enumerate(
+            result["text"].split("\n"), first)) if result["end"] >= first else ""
+    return result
+
+
 def _guard(ctx: GatewayContext, tool: str) -> None:
     if not ctx.session.can_use(tool):
         stance = ctx.session.stance.value if ctx.session.stance else "unbound"

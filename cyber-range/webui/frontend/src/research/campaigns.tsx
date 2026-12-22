@@ -687,12 +687,22 @@ export function Campaign({ id }: { id: string }) {
         title={summary?.name ?? "Campaign"}
         subtitle={summary ? `Product: ${summary.product}` : ""}
         action={
-          <a
-            className="button button-outline"
-            href="/console/research/campaigns"
-          >
-            All campaigns
-          </a>
+          <span className="page-actions">
+            {valid && (
+              <a
+                className="button button-outline"
+                href={`/console/research/campaigns/${id}/code`}
+              >
+                Code
+              </a>
+            )}
+            <a
+              className="button button-outline"
+              href="/console/research/campaigns"
+            >
+              All campaigns
+            </a>
+          </span>
         }
       />
       <p className="source-review-caption">{CAPTION}</p>

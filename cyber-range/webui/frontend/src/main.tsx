@@ -9,6 +9,7 @@ import { ErrorBoundary, StaleBanner } from "./ui";
 import { Research } from "./research";
 import { NewResearch } from "./research/new";
 import { Campaign, Campaigns } from "./research/campaigns";
+import { CampaignCode } from "./research/code";
 import { SourceReviewSessions } from "./research/source-review";
 import { SourceReviewSession } from "./research/source-review-session";
 import { Benchmark } from "./benchmark";
@@ -105,6 +106,9 @@ function App() {
       )
     : null;
   const campaigns = window.location.pathname === "/console/research/campaigns";
+  const codeCampaign = window.location.pathname.match(
+    /^\/console\/research\/campaigns\/([0-9a-f]{32})\/code$/,
+  )?.[1];
   const campaignId = window.location.pathname.startsWith(
     "/console/research/campaigns/",
   )
@@ -176,8 +180,8 @@ function App() {
       <StaleBanner />
       <ErrorBoundary
         key={
-          // Arena tabs live in ?tab= and keep the workspace mounted.
-          arenaId
+          // Arena tabs and the open file live in the query and keep the page mounted.
+          arenaId || codeCampaign
             ? window.location.pathname
             : window.location.pathname + window.location.search
         }
@@ -203,6 +207,8 @@ function App() {
           <SourceReviewSession key={sourceReviewId} id={sourceReviewId} />
         ) : campaigns ? (
           <Campaigns />
+        ) : codeCampaign ? (
+          <CampaignCode key={codeCampaign} campaignId={codeCampaign} />
         ) : campaignId ? (
           <Campaign key={campaignId} id={campaignId} />
         ) : newArena ? (

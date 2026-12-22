@@ -63,7 +63,9 @@ STANCE_TOOLS: dict[Stance, frozenset[str]] = {
          # R2: root-cause fingerprint lookup before probing.
          "dedup_lookup",
          # R4: saturation ledger.
-         "record_sweep", "research_ledger"}
+         "record_sweep", "research_ledger",
+         # RE-04: the campaign's pinned source, read-only.
+         "code_sources", "code_search", "code_read", "code_history", "code_compare"}
     ),
     Stance.defender: frozenset({"get_topology", "query_events"}),
     Stance.mitm: frozenset({"get_topology", "observe_traffic"}),

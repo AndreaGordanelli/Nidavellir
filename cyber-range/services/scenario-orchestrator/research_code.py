@@ -86,6 +86,12 @@ class GitOutput(str):
 
 def run_git(repo: Path, *args: str, ok_codes: tuple[int, ...] = (0,),
             max_bytes: int = MAX_BYTES) -> GitOutput:
+    """:func:`run_git_bytes` as UTF-8 text; undecodable bytes count as truncation."""
+    return GitOutput(*run_git_bytes(repo, *args, ok_codes=ok_codes, max_bytes=max_bytes))
+
+
+def run_git_bytes(repo: Path, *args: str, ok_codes: tuple[int, ...] = (0,),
+                  max_bytes: int = MAX_BYTES) -> tuple[bytes, bool]:
     """No configured helpers/transports; retain at most max_bytes per pipe.
 
     Kill the process group on overflow/timeout rather than buffering or
@@ -95,7 +101,7 @@ def run_git(repo: Path, *args: str, ok_codes: tuple[int, ...] = (0,),
     if not args or args[0] not in READONLY_VERBS:
         raise ResearchCodeError(f"refusing non-read git verb: {args[0] if args else None}")
     literal_paths = False
-    for token in args:
+    for index, token in enumerate(args):
         if token == "--":
             literal_paths = True
             continue
@@ -105,7 +111,10 @@ def run_git(repo: Path, *args: str, ok_codes: tuple[int, ...] = (0,),
             continue
         # Immutable tree-object lookups are likewise literal source names.
         # The SHA prefix prevents an option or transport from being parsed.
-        if re.fullmatch(r"[0-9a-f]{40}:[^\x00\r\n]+", token):
+        if re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64}):[^\x00\r\n]*", token):
+            continue
+        # The word after grep's -e is always the pattern, never an option.
+        if args[0] == "grep" and index and args[index - 1] == "-e":
             continue
         if any(forbidden in token for forbidden in FORBIDDEN_TOKENS) or token.startswith(
                 ("--output", "--ext-diff", "--textconv", "--filters",
@@ -114,7 +123,9 @@ def run_git(repo: Path, *args: str, ok_codes: tuple[int, ...] = (0,),
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
                GIT_NO_LAZY_FETCH="1", GIT_ALLOW_PROTOCOL="",
-               GIT_TERMINAL_PROMPT="0", GIT_OPTIONAL_LOCKS="0")
+               GIT_TERMINAL_PROMPT="0", GIT_OPTIONAL_LOCKS="0",
+               # Never look for a repository above this directory.
+               GIT_CEILING_DIRECTORIES=str(repo.parent))
     command = ["git", "--no-pager", "--no-replace-objects", "-C", str(repo),
                "-c", "diff.external=", "-c", f"core.hooksPath={os.devnull}",
                "-c", "core.fsmonitor=false", "-c", "protocol.allow=never",
@@ -176,7 +187,7 @@ def run_git(repo: Path, *args: str, ok_codes: tuple[int, ...] = (0,),
                                         (" [error text shortened]" if len(error) > 200 else ""))
     except OSError as exc:
         raise ResearchCodeError(f"git failed to run: {type(exc).__name__}") from exc
-    return GitOutput(bytes(buffers["stdout"]), truncated)
+    return bytes(buffers["stdout"]), truncated
 
 
 def _clip(text: str, limit: int, cuts: list[str], label: str) -> str:

@@ -189,6 +189,24 @@ revision, store sizes, and the labelled Docker resources of every arena.
   the latest one, mount the backup directory read-only into the orchestrator and
   set `NIDAVELLIR_BACKUP_DIR` to that path.
 
+## Campaign sources (RE-04)
+
+A campaign pins commits of Git checkouts that the operator provisions. Put one **full**
+clone per subdirectory of a host directory and name that directory in `.env`:
+
+```
+RESEARCH_SOURCES_HOST_DIR=/srv/research/sources     # holds /srv/research/sources/<name>/.git
+```
+
+- Recreate the API container once after setting it. New subdirectories and new commits
+  appear without a restart.
+- To follow the target, run `git fetch` in the clone yourself, then pin the new commit on
+  the campaign's Code page. No service clones, fetches or writes.
+- Refused: links, worktrees, and clones made with `--shared` or `--reference`, because
+  they read objects from elsewhere. `git clone <url>` gives a usable one.
+- The checkout of source review (below) can be pinned too, as `research-repo`.
+- Keep the directory outside `data/`, `runs/`, `keys/` and `traces/`, or backups grow by it.
+
 ## Source review checkout (UI-R4)
 
 Source review reads one Git checkout that the operator provisions; no service clones,

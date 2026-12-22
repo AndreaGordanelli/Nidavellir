@@ -70,6 +70,7 @@ import source_bundle
 import validators
 import validation_evidence
 import evidence_review
+import code_routes
 import direction_routes
 import finding_drafts
 import finding_groups
@@ -7476,6 +7477,7 @@ def get_source_review_fix_link(session_id: str, link_id: str,
     return _source_review(lambda: source_review.fix_link(db, session_id, link_id))
 
 
+app.include_router(code_routes.router)
 app.include_router(direction_routes.router)
 app.include_router(http_actions.router)
 app.include_router(http_routes.router)

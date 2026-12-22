@@ -21,13 +21,16 @@ from sqlalchemy import delete, select, update
 import bindings
 import research_integrity as ri
 from models import (
-    AgentBinding, Campaign, CampaignArena, Direction, DirectionReceipt, Event, Finding, FindingEvidence, Hypothesis,
-    ProjectionState, ResearchStep,
+    AgentBinding, Campaign, CampaignArena, CampaignSource, CodeFile, Direction, DirectionReceipt, Event, Finding,
+    FindingEvidence, Hypothesis, ProjectionState, ResearchStep,
 )
 from timeutil import db_now
 
 NAME = "research"
-VERSION = 4  # raise it when a handler changes what it writes
+# Raise it when a handler writes something else for events already recorded: the next
+# migration then replays all of them, with services stopped. A handler for a new event
+# type needs no replay, because no such event exists yet.
+VERSION = 4
 
 CAMPAIGN_SCOPE = "campaign:"
 CAMPAIGN_EVENT = "research_campaign"
@@ -35,7 +38,7 @@ LINEAGE_EVENT = "campaign_lineage"
 ARENA_EVENT = "campaign_arena"
 VERIFICATION_EVENT = "finding_verification"
 TABLES = (Campaign, CampaignArena, Hypothesis, Finding, AgentBinding, FindingEvidence,
-          ResearchStep, Direction, DirectionReceipt)
+          ResearchStep, Direction, DirectionReceipt, CampaignSource, CodeFile)
 DIRECTION_EVENT = "direction_sent"
 RECEIPT_EVENT = "direction_receipt"
 CLOSED_EVENT = "direction_closed"
@@ -43,6 +46,9 @@ DIRECTION_STATES = ("sent", "delivered", "acknowledged", "done")
 LINK_EVENT = "research_steps_linked"
 FAILED_EVENT = "action_failed"
 STORED_EVENT = "http_transaction_indexed"
+SOURCE_EVENT = "campaign_source"
+SOURCE_REMOVED_EVENT = "campaign_source_removed"
+CODE_EVENT = "code_lookup"
 
 
 # --- reads shared by handlers and callers ---------------------------------------
@@ -300,6 +306,68 @@ def _stored(session, event, payload):
         AgentBinding, (event.lab_id, row.actor)) is not None else "human"
 
 
+def _source(session, event, payload):
+    campaign_id = event.lab_id.removeprefix(CAMPAIGN_SCOPE)
+    _source_removed(session, event, payload)
+    session.add(CampaignSource(
+        id=event.id, campaign_id=campaign_id, name=payload["name"],
+        checkout=payload["checkout"], commit_sha=payload["commit"],
+        requested_ref=payload["requested_ref"], files=payload["files"],
+        rule_pack=payload.get("rule_pack"), current=1, pinned_by=event.actor,
+        pinned_at=event.ts))
+
+
+def _source_removed(session, event, payload):
+    session.execute(update(CampaignSource).where(
+        CampaignSource.campaign_id == event.lab_id.removeprefix(CAMPAIGN_SCOPE),
+        CampaignSource.name == payload["name"]).values(current=0))
+
+
+def _code(session, event, payload):
+    """A lookup in the campaign's source: a step, and for a file read a mark on the map.
+    An operator reads from the campaign itself, so such a step has no arena."""
+    campaign_id, cited = payload.get("campaign_id"), payload.get("hypothesis_id")
+    if not campaign_id:
+        return
+    if event.lab_id.startswith(CAMPAIGN_SCOPE):
+        kind = "human"
+        tested = session.scalar(select(Hypothesis.id).where(
+            Hypothesis.scope == campaign_id, Hypothesis.key == cited)) if cited else None
+    else:
+        kind = "agent" if _known(session, "bound", event.lab_id, event.actor) else "human"
+        tested = _known(session, "hypothesis", event.lab_id, cited) if cited else None
+    target = payload.get("query") if "query" in payload else payload.get("path") or "/"
+    if payload.get("start"):
+        target = f"{target}:{payload['start']}-{payload['end']}"
+    session.add(ResearchStep(
+        id=event.id, arena_id=event.lab_id, campaign_id=campaign_id, hypothesis_id=tested,
+        basis="cited" if tested else "none", actor=event.actor, actor_kind=kind, tool="code",
+        node=payload["source"], method=payload["op"], target=target[:512], result="ok",
+        at=event.ts))
+    if payload.get("kind") != "file":
+        return
+    key = (campaign_id, payload["source"], payload["path"])
+    row = session.get(CodeFile, key)
+    if row is None:
+        row = CodeFile(campaign_id=key[0], source=key[1], path=key[2], blob="", ranges="[]",
+                       by_agent=0, by_human=0)
+        session.add(row)
+    # Lines of another version of the file say nothing about this one.
+    seen = json.loads(row.ranges) if row.blob == payload["blob"] else []
+    if payload["end"] >= payload["start"]:
+        seen.append([payload["start"], payload["end"]])
+    merged: list[list[int]] = []
+    for start, end in sorted(seen):
+        if merged and start <= merged[-1][1] + 1:
+            merged[-1][1] = max(merged[-1][1], end)
+        else:
+            merged.append([start, end])
+    row.blob, row.commit_sha, row.ranges = payload["blob"], payload["commit"], json.dumps(merged)
+    row.total_lines, row.last_actor, row.last_at = payload["total_lines"], event.actor, event.ts
+    row.by_agent, row.by_human = (int(row.by_agent or kind == "agent"),
+                                  int(row.by_human or kind == "human"))
+
+
 def _exec(p):
     code = p.get("exit_code")
     return {"target": (p.get("command") or "")[:512], "status": code,
@@ -443,6 +511,9 @@ HANDLERS = {
     "poc_job_finished": _poc_finished,
     FAILED_EVENT: _failed,
     LINK_EVENT: _linked,
+    SOURCE_EVENT: _source,
+    SOURCE_REMOVED_EVENT: _source_removed,
+    CODE_EVENT: _code,
     DIRECTION_EVENT: _direction,
     RECEIPT_EVENT: _receipt,
     CLOSED_EVENT: _direction_closed,
@@ -468,7 +539,7 @@ def apply(session, event: Event) -> None:
 _KEEPS_NAMES = frozenset({
     "http_request", "agent_exec", "browser_visit", "file_upload", "file_download",
     "poc_job_submitted", "poc_job_finished", STORED_EVENT, FAILED_EVENT, LINK_EVENT,
-    "finding", VERIFICATION_EVENT, ri.HYPOTHESIS_REGISTERED, ri.HYPOTHESIS_TESTED})
+    CODE_EVENT, "finding", VERIFICATION_EVENT, ri.HYPOTHESIS_REGISTERED, ri.HYPOTHESIS_TESTED})
 
 
 def rebuild(session) -> int:

@@ -421,6 +421,19 @@ class RestClient:
             body["stance"] = stance
         return self._request("POST", f"/arenas/{arena_id}/agent-session", api_key, json=body)
 
+    # --- the campaign's pinned source (RE-04) ---------------------------------
+
+    def code_sources(self, api_key: str, arena_id: str, source: str | None = None,
+                     under: str | None = None) -> dict:
+        query = urllib.parse.urlencode({key: value for key, value in (
+            ("source", source), ("under", under)) if value})
+        return self._request("GET", f"/arenas/{arena_id}/code/sources{'?' + query if query else ''}",
+                             api_key)
+
+    def code_lookup(self, api_key: str, arena_id: str, op: str, body: dict) -> dict:
+        return self._request("POST", f"/arenas/{arena_id}/code/{op}", api_key, json=body,
+                             timeout=self.slow_timeout)
+
     # --- source change intelligence ------------------------------------------
 
     def list_workspaces(self, api_key: str, arena_id: str) -> dict:

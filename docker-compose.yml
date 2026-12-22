@@ -173,6 +173,8 @@ services:
       # Research checkout (read-only mount below). The API resolves refs, the
       # worker captures source review inventories: both need the same mount.
       RESEARCH_REPO_DIR: /research/repo
+      # Checkouts a campaign can pin (RE-04), one directory each. Only the API reads them.
+      RESEARCH_SOURCES_DIR: /research/sources
       RESEARCH_REPO_LABEL: ${RESEARCH_REPO_LABEL:-}
 
       # Python path
@@ -193,6 +195,7 @@ services:
       # review. Never cloned, fetched or written by the services. Unset -> a
       # placeholder that is not a repository, so queries say "not provisioned".
       - ${RESEARCH_REPO_HOST_DIR:-./cyber-range/infra/no-research-repo}:/research/repo:ro
+      - ${RESEARCH_SOURCES_HOST_DIR:-./cyber-range/infra/no-research-sources}:/research/sources:ro
 
       # Docker socket: the orchestrator runs in-arena `exec` (MCP attacker
       # stance) in-process, so it needs the daemon too. ROOT-EQUIVALENT host

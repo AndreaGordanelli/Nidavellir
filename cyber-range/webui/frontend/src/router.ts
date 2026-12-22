@@ -54,7 +54,8 @@ export function routeLabel(url: URL): string {
     "/console/profile": "Profile",
   };
   if (path.startsWith("/console/research/review/")) return "Source review";
-  if (path.startsWith("/console/research/campaigns/")) return "Campaign";
+  if (path.startsWith("/console/research/campaigns/"))
+    return path.endsWith("/code") ? "Code" : "Campaign";
   return labels[path] || "Console";
 }
 

@@ -646,11 +646,43 @@ export type HypothesisPage = {
   hypotheses: HypothesisView[];
   next_before: number | null;
 };
+/** A commit pinned to a campaign, and how much of it was opened (RE-04). */
+export type CodeArea = {
+  area: string;
+  only_own_files: boolean;
+  files: number;
+  opened: number;
+  changed_since: number;
+  last_opened_at: string | null;
+};
+export type CodeSource = {
+  name: string;
+  checkout: string;
+  commit: string;
+  requested_ref: string;
+  files: number;
+  rule_pack: string | null;
+  rules: string[];
+  pinned_by: string;
+  pinned_at: string;
+  problem: string | null;
+  opened: number;
+  changed_since?: number;
+  gone?: number;
+  readers?: { agent?: number; human?: number };
+  areas: CodeArea[];
+};
+export type CodeMap = {
+  campaign_id: string;
+  note: string;
+  sources: CodeSource[];
+};
 /** One action in an arena, as the linked-steps ledger lists it (RE-02). */
 export type ResearchStep = {
   id: number;
-  tool: "http" | "exec" | "browser" | "poc" | "file";
-  arena_id: string;
+  tool: "http" | "exec" | "browser" | "poc" | "file" | "code";
+  /** Null when an operator read code from the campaign itself. */
+  arena_id: string | null;
   campaign_id: string | null;
   actor: string;
   actor_kind: "agent" | "human";

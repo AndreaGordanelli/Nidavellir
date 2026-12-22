@@ -32,7 +32,7 @@ First delivery, in this order: RE-01, RE-02, RE-03, RE-06, then RE-11 with the R
 - [x] **RE-03 — Fewer wasted calls:** bounded PoC wait, draft-first findings, budget in each answer.
 
 **Context over the codebase**
-- [ ] **RE-04 — Code workspace for any language,** shared by human and agent. **Depends:** RE-01.
+- [x] **RE-04 — Code workspace for any language,** shared by human and agent. **Depends:** RE-01.
 - [ ] **RE-05 — Knowledge and resume packet,** with staleness by code revision. **Depends:** RE-02, RE-04.
 
 **Human and agent on the same line**

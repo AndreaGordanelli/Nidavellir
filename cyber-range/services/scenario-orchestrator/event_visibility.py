@@ -23,7 +23,7 @@ AGENT_VISIBLE_EVENT_TYPES = frozenset({
     # participant activity in the arena (metadata and digests, never bodies)
     "agent_session", "agent_exec", "http_request", "browser_visit", "action_failed",
     "file_upload", "file_download", "mitm_observe", "workspace_diff",
-    "evidence_artifact", "poc_job_submitted", "poc_job_cancel_requested",
+    "evidence_artifact", "code_lookup", "poc_job_submitted", "poc_job_cancel_requested",
     "forward_opened", "forward_connected", "forward_closed", "forward_revoked",
     # participant claims, redacted below
     "finding",

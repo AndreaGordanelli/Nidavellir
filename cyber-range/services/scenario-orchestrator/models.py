@@ -429,7 +429,7 @@ class ResearchStep(Base):
     basis: Mapped[str] = mapped_column(Text, nullable=False)
     actor: Mapped[str] = mapped_column(Text, nullable=False)
     actor_kind: Mapped[str] = mapped_column(Text, nullable=False)  # agent | human
-    tool: Mapped[str] = mapped_column(Text, nullable=False)  # http | exec | browser | poc | file
+    tool: Mapped[str] = mapped_column(Text, nullable=False)  # http|exec|browser|poc|file|code
     node: Mapped[str | None] = mapped_column(Text)
     method: Mapped[str | None] = mapped_column(Text)
     target: Mapped[str | None] = mapped_column(Text)  # path, or the start of a command
@@ -443,6 +443,44 @@ class ResearchStep(Base):
     job_id: Mapped[str | None] = mapped_column(Text)
     replay_of: Mapped[str | None] = mapped_column(Text)
     at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+
+
+class CampaignSource(Base):
+    """A commit of a read-only checkout pinned to a campaign (RE-04). ``id`` is the
+    event that pinned it. Pinning again under the same name keeps the older row."""
+
+    __tablename__ = "campaign_sources"
+    __table_args__ = (Index("ix_sources_campaign", "campaign_id", "name"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
+    campaign_id: Mapped[str] = mapped_column(Text, nullable=False)
+    name: Mapped[str] = mapped_column(Text, nullable=False)
+    checkout: Mapped[str] = mapped_column(Text, nullable=False)  # directory, below the mount
+    commit_sha: Mapped[str] = mapped_column(Text, nullable=False)
+    requested_ref: Mapped[str] = mapped_column(Text, nullable=False)
+    files: Mapped[int] = mapped_column(Integer, nullable=False)
+    rule_pack: Mapped[str | None] = mapped_column(Text)
+    current: Mapped[int] = mapped_column(Integer, nullable=False)
+    pinned_by: Mapped[str] = mapped_column(Text, nullable=False)
+    pinned_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+
+
+class CodeFile(Base):
+    """A file opened through Nidavellir: which version, which lines, by whom."""
+
+    __tablename__ = "code_files"
+
+    campaign_id: Mapped[str] = mapped_column(Text, primary_key=True)
+    source: Mapped[str] = mapped_column(Text, primary_key=True)
+    path: Mapped[str] = mapped_column(Text, primary_key=True)
+    blob: Mapped[str] = mapped_column(Text, nullable=False)
+    commit_sha: Mapped[str] = mapped_column(Text, nullable=False)
+    total_lines: Mapped[int] = mapped_column(Integer, nullable=False)
+    ranges: Mapped[str] = mapped_column(Text, nullable=False)  # JSON [[start, end], ...]
+    by_agent: Mapped[int] = mapped_column(Integer, nullable=False)
+    by_human: Mapped[int] = mapped_column(Integer, nullable=False)
+    last_actor: Mapped[str] = mapped_column(Text, nullable=False)
+    last_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
 
 
 class HttpAccount(Base):

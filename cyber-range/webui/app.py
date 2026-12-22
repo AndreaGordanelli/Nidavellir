@@ -802,6 +802,7 @@ def overview():
 @app.route("/console/research/review/<review_session_id>")
 @app.route("/console/research/campaigns")
 @app.route("/console/research/campaigns/<campaign_id>")
+@app.route("/console/research/campaigns/<campaign_id>/code")
 @app.route("/console/benchmark/registry")
 @app.route("/console/activity")
 @app.route("/console/board")
@@ -1992,6 +1993,43 @@ def console_campaign_hypotheses(campaign_id):
         return _review_unknown("campaign")
     return _campaign_proxy("GET", f"{_CAMPAIGN_API}/{campaign_id}/hypotheses", params={
         key: request.args[key] for key in ("status", "before", "limit") if key in request.args})
+
+
+@app.route("/api/console/research/checkouts")
+def console_checkouts():
+    """RE-04: the checkouts a campaign can pin."""
+    return _campaign_proxy("GET", "/research/checkouts")
+
+
+@app.route("/api/console/research/campaigns/<campaign_id>/sources", methods=["GET", "POST"])
+def console_campaign_sources(campaign_id):
+    """The pinned sources and the map of opened files, or a new pin."""
+    if not _CAMPAIGN_ID.fullmatch(campaign_id):
+        return _review_unknown("campaign")
+    path = f"{_CAMPAIGN_API}/{campaign_id}/sources"
+    if request.method == "GET":
+        return _campaign_proxy("GET", path, params={
+            key: request.args[key] for key in ("source", "under", "limit") if key in request.args})
+    body, refused = _campaign_body("source")
+    return refused or _campaign_proxy("POST", path, payload=body)
+
+
+@app.route("/api/console/research/campaigns/<campaign_id>/sources/<name>/unpin", methods=["POST"])
+def console_campaign_source_unpin(campaign_id, name):
+    if not _CAMPAIGN_ID.fullmatch(campaign_id):
+        return _review_unknown("campaign")
+    return _campaign_proxy(
+        "POST", f"{_CAMPAIGN_API}/{campaign_id}/sources/{quote(name, safe='')}/unpin")
+
+
+@app.route("/api/console/research/campaigns/<campaign_id>/code/<any(search,read,history,compare):op>",
+           methods=["POST"])
+def console_campaign_code(campaign_id, op):
+    if not _CAMPAIGN_ID.fullmatch(campaign_id):
+        return _review_unknown("campaign")
+    body, refused = _campaign_body("code request")
+    return refused or _campaign_proxy(
+        "POST", f"{_CAMPAIGN_API}/{campaign_id}/code/{op}", payload=body)
 
 
 def _directions(path, what):
