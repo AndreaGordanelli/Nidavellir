@@ -798,7 +798,8 @@ def list_http_transactions(
 
 
 def get_http_transaction(ctx: GatewayContext, arena_id: str, digest: str) -> dict:
-    """Fetch one stored HTTP transaction envelope by digest."""
+    """Fetch one stored HTTP transaction by digest: your own, or one an operator's
+    message is about (that one comes without its credentials)."""
     _guard(ctx, "get_http_transaction")
     _check_budget(ctx)
     try:

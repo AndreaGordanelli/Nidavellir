@@ -22,7 +22,7 @@ from timeutil import db_now
 from pathlib import Path
 from threading import Lock
 
-from sqlalchemy import create_engine, func, or_, select, text, update
+from sqlalchemy import create_engine, delete, func, or_, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import sessionmaker
 
@@ -38,7 +38,7 @@ from models import (
     Campaign, CampaignArena, CopilotChat, CopilotMessage, Deployment,
     EvalChallenge, EvalRun, EvalSuite, EvalTrial, Evaluation, Event, Finding,
     ResearchStep,
-    ForwardLease, LifecycleRecipe, ModelConnection, PocJob,
+    ForwardLease, HttpAccount, LifecycleRecipe, ModelConnection, PocJob,
     ResetOperation, Span,
 )
 from states import LabStatus, validate_transition
@@ -211,6 +211,10 @@ class Database:
         if type_ in projection.TYPES:  # ADR-0021: the row commits with its event
             session.flush()
             projection.apply(session, event)
+        if type_ == "record_deleted" or (
+                type_ == "status" and (payload or {}).get("to") == "destroyed"):
+            # RE-11: a target's credentials are of no use once the target is gone.
+            session.execute(delete(HttpAccount).where(HttpAccount.arena_id == lab_id))
         return event
 
     # --- durable evaluations -------------------------------------------------

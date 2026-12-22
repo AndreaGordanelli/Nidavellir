@@ -41,12 +41,13 @@ def _named(session, rows: list[Direction]) -> tuple[dict, dict]:
 
 def _for_agent(row: Direction, hypotheses: dict, steps: dict) -> dict:
     step = steps.get(row.step_id)
+    # What the operation was asked or answered is not repeated here: it is a target's or
+    # another agent's text, and this channel carries the operator's words only.
     message = {
         "message_id": row.id, "from": f"operator {row.author}", "kind": row.kind,
         "text": row.text, "hypothesis_id": hypotheses.get(row.hypothesis_id),
         "about": None if step is None else {key: step[key] for key in (
-            "arena_id", "tool", "method", "target", "status", "digest", "job_id",
-            "hypothesis_id")},
+            "arena_id", "tool", "method", "status", "digest", "job_id", "hypothesis_id")},
         "in_reply_to": row.reply_to, "sent_at": _stringify(row.sent_at),
         "to_do": HOW_TO_ANSWER[row.kind]}
     return {key: value for key, value in message.items() if value is not None}
@@ -66,6 +67,16 @@ def waiting(session, arena_id: str, agent: str, *, everything: bool = False) -> 
             DirectionReceipt.direction_id == Direction.id,
             DirectionReceipt.agent == agent).exists())
     return list(session.scalars(query.order_by(Direction.id).limit(MAX_DELIVERED)))
+
+
+def shared_digest(agent: str, arena_id: str, digest: str) -> bool:
+    """Whether an operator sent this agent a message about that stored request."""
+    with Database()._session() as session:
+        return session.scalar(select(Direction.id).join(
+            DirectionReceipt, DirectionReceipt.direction_id == Direction.id).join(
+            ResearchStep, ResearchStep.id == Direction.step_id).where(
+            DirectionReceipt.agent == agent, ResearchStep.arena_id == arena_id,
+            ResearchStep.digest == digest).limit(1)) is not None
 
 
 def deliver(session, arena_id: str, agent: str, *, everything: bool = False) -> list[dict]:

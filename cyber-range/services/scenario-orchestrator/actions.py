@@ -57,10 +57,24 @@ def action(name: str, *, capability: str = bindings.CAP_EXEC,
     return mark
 
 
+def _routes(router):
+    """Every route, those of included routers too. Newer FastAPI keeps an included
+    router as one entry; an action inside it that is not found here would run without
+    its stop gate and budget."""
+    for route in router.routes:
+        included = getattr(route, "original_router", None)
+        if included is None:
+            yield route
+            continue
+        if getattr(getattr(route, "include_context", None), "prefix", ""):
+            raise RuntimeError("actions do not support a router included with a prefix")
+        yield from _routes(included)
+
+
 def declared(app) -> list[tuple[str, str, ActionSpec]]:
     """(method, path template, spec) for every declared action route."""
     out = []
-    for route in app.routes:
+    for route in _routes(app):
         spec = getattr(getattr(route, "endpoint", None), ACTION_ATTR, None)
         if spec is not None:
             for method in sorted(getattr(route, "methods", ()) or ()):
@@ -70,7 +84,7 @@ def declared(app) -> list[tuple[str, str, ActionSpec]]:
 
 def match(app, scope) -> tuple[ActionSpec, dict] | None:
     """The declared action a request targets, with its path parameters."""
-    for route in app.routes:
+    for route in _routes(app):
         spec = getattr(getattr(route, "endpoint", None), ACTION_ATTR, None)
         if spec is None:
             continue

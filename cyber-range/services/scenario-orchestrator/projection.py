@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from collections import Counter
 from datetime import datetime
 
@@ -26,7 +27,7 @@ from models import (
 from timeutil import db_now
 
 NAME = "research"
-VERSION = 3  # raise it when a handler changes what it writes
+VERSION = 4  # raise it when a handler changes what it writes
 
 CAMPAIGN_SCOPE = "campaign:"
 CAMPAIGN_EVENT = "research_campaign"
@@ -268,8 +269,21 @@ def _step(tool, fields):
     return handler
 
 
+# A segment that names one record: a number, a UUID, or a long token with a digit in it.
+_ID_SEGMENT = re.compile(r"\d+|[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}"
+                         r"|(?=[^/]*\d)[0-9a-fA-F]{8,}|(?=[^/]*\d)[A-Za-z0-9_-]{20,}")
+
+
+def route_of(path: str | None) -> str | None:
+    """``/api/item/42`` and ``/api/item/43`` are one route, ``/api/item/{id}``."""
+    if path is None:
+        return None
+    return "/".join("{id}" if _ID_SEGMENT.fullmatch(part) else part for part in path.split("/"))
+
+
 def _http(p):
-    return {"method": p.get("method"), "target": p.get("path"), "status": p.get("status"),
+    return {"method": p.get("method"), "target": p.get("path"), "route": route_of(p.get("path")),
+            "account": p.get("account"), "status": p.get("status"),
             "response_bytes": p.get("body_bytes"), "elapsed_ms": p.get("elapsed_ms"),
             "digest": p.get("transaction_digest"), "replay_of": p.get("replay_of")}
 
@@ -293,7 +307,10 @@ def _exec(p):
 
 
 def _failed(session, event, payload):
-    _step(payload.get("tool") or "http", lambda p: {
+    tool = payload.get("tool") or "http"
+    _step(tool, lambda p: {
+        "account": p.get("account"),
+        "route": route_of(p.get("target")) if tool == "http" else None,
         "method": p.get("method"), "target": p.get("target"), "result": "failed"})(
         session, event, payload)
 

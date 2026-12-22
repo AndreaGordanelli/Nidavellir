@@ -7,8 +7,11 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import and_, case, func, or_, select
 
+import projection
+import redaction
+from auth import Principal
 from database import Database, _stringify
 from models import Finding, FindingEvidence, Hypothesis, ResearchStep
 
@@ -21,13 +24,24 @@ UNLINKED = {"none": "The action named no hypothesis.",
 MAX_TRACE_STEPS = 1000
 
 
+def record_failure(instance_id: str, principal: Principal, tool: str, *, node: str,
+                   target: str, hypothesis_id: str | None, error: str | None,
+                   method: str | None = None, account: str | None = None) -> None:
+    """RE-02: an action that got no answer still spent a probe, so it is a step."""
+    Database().record_event(instance_id, projection.FAILED_EVENT, {
+        "tool": tool, "node": node, "target": target[:512], "method": method, "account": account,
+        "hypothesis_id": hypothesis_id, "error": redaction.redact(str(error or "failed"))[:512]},
+        actor=principal.name)
+
+
 def view(step: ResearchStep, hypothesis_key: str | None) -> dict:
     return {
         "id": step.id, "tool": step.tool, "arena_id": step.arena_id,
         "campaign_id": step.campaign_id, "actor": step.actor, "actor_kind": step.actor_kind,
         "hypothesis_id": hypothesis_key, "hypothesis_basis": step.basis,
         "hypothesis_note": UNLINKED.get(step.basis), "node": step.node, "method": step.method,
-        "target": step.target, "result": step.result, "status": step.status,
+        "target": step.target, "route": step.route, "account": step.account,
+        "result": step.result, "status": step.status,
         "response_bytes": step.response_bytes, "elapsed_ms": step.elapsed_ms,
         "digest": step.digest, "job_id": step.job_id, "replay_of": step.replay_of,
         "at": _stringify(step.at)}
@@ -43,7 +57,9 @@ def conditions(*, arena_id: str | None = None, campaign_id: str | None = None,
                tool: str | None = None, actor: str | None = None,
                actor_kind: str | None = None, hypothesis: int | None = None,
                unlinked: bool = False, node: str | None = None, method: str | None = None,
-               target: str | None = None, result: str | None = None,
+               target: str | None = None, route: str | None = None,
+               digest: str | None = None,
+               result: str | None = None,
                status: str | None = None, since: datetime | None = None,
                until: datetime | None = None) -> list:
     """SQL conditions for the filters given. ``status`` is a code or a class (``4xx``)."""
@@ -52,7 +68,7 @@ def conditions(*, arena_id: str | None = None, campaign_id: str | None = None,
         (S.arena_id, arena_id), (S.campaign_id, campaign_id), (S.tool, tool),
         (S.actor, actor), (S.actor_kind, actor_kind), (S.hypothesis_id, hypothesis),
         (S.node, node), (S.method, method.upper() if method else None),
-        (S.result, result)) if value is not None]
+        (S.route, route), (S.digest, digest), (S.result, result)) if value is not None]
     if unlinked:
         found.append(S.hypothesis_id.is_(None))
     if target:
@@ -83,6 +99,41 @@ def page(filters: dict, *, limit: int = 50, offset: int = 0, before: int | None 
                                .offset(offset).limit(limit)).all()
     return {"total": total, "offset": offset, "limit": limit,
             "steps": [view(step, key) for step, key in rows]}
+
+
+def routes(filters: dict, *, limit: int = 200) -> dict:
+    """The HTTP steps grouped by method and route, most recently used first."""
+    S = ResearchStep
+    where = conditions(**filters, tool="http")
+
+    def answered(floor):
+        return func.sum(case((and_(S.status >= floor, S.status < floor + 100), 1), else_=0))
+    query = (select(S.method, S.route, func.count(), func.max(S.id), func.max(S.at),
+                    func.count(func.distinct(S.hypothesis_id)),
+                    *(answered(floor) for floor in (200, 300, 400, 500)),
+                    func.sum(case((S.result == "failed", 1), else_=0)))
+             .where(*where).group_by(S.method, S.route).order_by(func.max(S.id).desc()))
+    with Database()._session() as session:
+        total = session.scalar(select(func.count()).select_from(
+            select(S.method).where(*where).group_by(S.method, S.route).subquery()))
+        return {"total": total, "routes": [
+            {"method": row[0], "route": row[1], "requests": row[2], "newest_step": row[3],
+             "last_at": _stringify(row[4]), "hypotheses": row[5],
+             "answers": {"2xx": row[6], "3xx": row[7], "4xx": row[8], "5xx": row[9],
+                         "failed": row[10]}} for row in session.execute(query.limit(limit))]}
+
+
+def link(step_id: int, arena_id: str, hypothesis_id: str, actor: str) -> dict | None:
+    """Say afterwards which hypothesis an action tested. It charges nothing."""
+    with Database()._session() as session:
+        row = projection.find_hypothesis(session, arena_id, hypothesis_id)
+        step = session.get(ResearchStep, step_id)
+        if row is None or step is None or step.arena_id != arena_id:
+            return None
+        Database._append_event(session, arena_id, actor, projection.LINK_EVENT, {
+            "links": [{"step": step_id, "hypothesis_id": hypothesis_id, "basis": "linked"}]})
+        session.commit()
+        return view(step, row.key)
 
 
 def trace(finding_id: str) -> dict | None:
@@ -122,8 +173,6 @@ def trace(finding_id: str) -> dict | None:
 
 def hypothesis_row_id(arena_id: str | None, campaign_id: str | None, key: str) -> int:
     """The row a filter names, or 0 (no match) when it names none."""
-    import projection  # noqa: PLC0415
-
     with Database()._session() as session:
         if arena_id is not None:
             row = projection.find_hypothesis(session, arena_id, key)

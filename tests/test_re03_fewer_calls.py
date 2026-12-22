@@ -8,6 +8,7 @@ import pytest
 
 import api
 import poc_routes
+import http_actions
 import research_integrity as ri
 from database import Database
 from tests.research_support import active_arena, bind, client, contract, research_mode
@@ -164,7 +165,7 @@ def test_a_wait_returns_the_result_as_soon_as_the_job_finishes(monkeypatch):
 def test_probe_answers_carry_the_budget_left(lab, monkeypatch):
     operator, agent, arena = lab
     research_mode(operator, arena)
-    monkeypatch.setattr(api, "_run_arena_http", lambda _r, request, _p: (
+    monkeypatch.setattr(http_actions, "run_arena_http", lambda _r, request, _p: (
         {"success": False, "error": "refused"} if request.path == "/down" else
         {"success": True, "status": 200, "body": "", "body_bytes": 0, "truncated": False}))
     name = agent.post(f"/arenas/{arena}/hypotheses", json=contract(probe_budget=4)).json()["id"]

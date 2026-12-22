@@ -6,9 +6,9 @@ import pytest
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
 
-import api
 import campaign_membership
 import config
+import http_actions
 import http_transactions
 import projection
 import research_integrity as ri
@@ -24,7 +24,7 @@ def lab(monkeypatch):
             return {"success": False, "error": "connection refused"}
         return {"success": True, "status": 403 if request.path == "/admin" else 200,
                 "body": request.path, "body_bytes": len(request.path), "truncated": False}
-    monkeypatch.setattr(api, "_run_arena_http", answer)
+    monkeypatch.setattr(http_actions, "run_arena_http", answer)
     operator, agent = client("operator"), client("agent")
     arena = active_arena()
     bind(operator, arena, agent)

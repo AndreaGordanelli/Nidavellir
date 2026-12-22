@@ -5,19 +5,22 @@ the ``research_steps`` table; bodies come from the content store, by digest.
 """
 from __future__ import annotations
 
+import re
 import uuid
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 import bindings
 import config
+import directions
+import http_accounts
 import http_comparisons
 import http_transactions
 import research_steps
 from access import require_binding, require_operator
-from arena_targets import arena_record
+from arena_targets import active_arena, arena_record
 from auth import Principal, require_principal
 from database import Database
 from ratelimit import RATE_LIMIT_EXEC, limiter
@@ -40,12 +43,16 @@ class StepFilters:
                  node: str | None = Query(default=None, max_length=64),
                  method: str | None = Query(default=None, max_length=32),
                  target: str | None = Query(default=None, max_length=512),
+                 route: str | None = Query(default=None, max_length=2048),
+                 digest: str | None = Query(default=None, max_length=71),
                  result: str | None = Query(default=None, pattern="^(ok|failed|running)$"),
                  status: str | None = Query(default=None, pattern=r"^([1-5]xx|\d{1,3})$"),
                  since: datetime | None = None, until: datetime | None = None):
         self.hypothesis_id = hypothesis_id
         self.values = {"actor": actor, "actor_kind": actor_kind, "unlinked": unlinked,
-                       "node": node, "method": method, "target": target, "result": result,
+                       "node": node, "method": method, "target": target, "route": route,
+                       "digest": digest,
+                       "result": result,
                        "status": status, "since": _utc(since), "until": _utc(until)}
 
     def within(self, *, arena_id: str | None = None, campaign_id: str | None = None) -> dict:
@@ -70,6 +77,70 @@ def list_arena_http_transactions(
                                limit=limit, offset=offset)
     return {**{key: page[key] for key in ("total", "offset", "limit")},
             "transactions": [_ledger_row(step) for step in page["steps"]]}
+
+
+@router.get("/arenas/{instance_id}/http/routes")
+def list_http_routes(instance_id: str, filters: StepFilters = Depends(),
+                     principal: Principal = Depends(require_principal)):
+    """The same requests grouped by route: what was tried, how often, how it answered."""
+    arena_record(instance_id)
+    require_binding(principal, instance_id, bindings.CAP_EXEC)
+    return research_steps.routes(filters.within(arena_id=instance_id))
+
+
+class HttpAccountRequest(BaseModel):
+    """Either the request that carries the account's credentials, or typed headers."""
+
+    model_config = {"extra": "forbid"}
+
+    name: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9 ._@+-]{0,63}$")
+    from_digest: str | None = Field(default=None, pattern=r"^sha256:[0-9a-f]{64}$")
+    headers: dict[str, str] | None = Field(default=None, min_length=1, max_length=8)
+
+    @model_validator(mode="after")
+    def _one_source(self):
+        if (self.from_digest is None) == (self.headers is None):
+            raise ValueError("give a recorded request or headers, one of them")
+        if self.name == http_accounts.NOBODY:
+            raise ValueError("this name is reserved")
+        for name, value in (self.headers or {}).items():
+            if (not re.fullmatch(r"[!#$%&'*+.^_`|~0-9A-Za-z-]{1,128}", name)
+                    or not 1 <= len(value) <= 4096 or "\r" in value or "\n" in value):
+                raise ValueError("a header has a valid name and 1-4096 characters on one line")
+        return self
+
+
+@router.get("/arenas/{instance_id}/http/accounts")
+def list_http_accounts(instance_id: str, principal: Principal = Depends(require_principal)):
+    """Names and header names; the values never leave the server."""
+    require_operator(principal)
+    arena_record(instance_id)
+    return {"accounts": http_accounts.listed(instance_id)}
+
+
+@router.post("/arenas/{instance_id}/http/accounts", status_code=201)
+def save_http_account(instance_id: str, req: HttpAccountRequest,
+                      principal: Principal = Depends(require_principal)):
+    require_operator(principal)
+    active_arena(instance_id)
+    headers = req.headers
+    if req.from_digest:
+        headers = http_accounts.from_transaction(
+            stored_transaction(instance_id, req.from_digest)[1])
+        if not headers:
+            raise HTTPException(status_code=422, detail="that request carried no credentials and "
+                                                        "its answer set no cookie")
+    return http_accounts.save(instance_id, req.name, headers, actor=principal.name,
+                              source=req.from_digest or "typed")
+
+
+@router.delete("/arenas/{instance_id}/http/accounts/{name}")
+def delete_http_account(instance_id: str, name: str,
+                        principal: Principal = Depends(require_principal)):
+    require_operator(principal)
+    if not http_accounts.delete(instance_id, name, principal.name):
+        raise HTTPException(status_code=404, detail="account not found")
+    return {"deleted": name}
 
 
 def _ledger_row(step: dict) -> dict:
@@ -99,7 +170,15 @@ def get_arena_http_transaction(
     """Retrieve one stored HTTP transaction envelope by digest."""
     arena_record(instance_id)
     require_binding(principal, instance_id, bindings.CAP_EXEC)
-    manifest, envelope = readable_transaction(instance_id, digest, principal)
+    try:
+        manifest, envelope = readable_transaction(instance_id, digest, principal)
+    except HTTPException as exc:
+        # RE-11: an operation the operator sent this agent, without its credentials.
+        if exc.status_code != 403 or not directions.shared_digest(
+                principal.name, instance_id, digest):
+            raise
+        return {"shared_by_operator": True, "transaction": http_comparisons.view(
+            *stored_transaction(instance_id, digest))}
     return {"manifest": manifest, "transaction": envelope}
 
 

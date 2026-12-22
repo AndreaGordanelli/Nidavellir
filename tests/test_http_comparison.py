@@ -4,6 +4,7 @@ from fastapi.testclient import TestClient
 
 import api
 import auth
+import http_actions
 import http_transactions as tx
 from database import Database
 from tests.test_nv06_validation import _arena
@@ -96,7 +97,7 @@ def test_borrow_headers_stays_server_side_and_case_insensitive(setup, monkeypatc
     def run(_record, request, _principal):
         seen.append(request.headers)
         return {'success': True, 'status': 200, 'body': 'ok', 'truncated': False}
-    monkeypatch.setattr(api, '_run_arena_http', run)
+    monkeypatch.setattr(http_actions, 'run_arena_http', run)
     result = operator.post(f'/arenas/{arena}/http/transactions/{parent}/replay', json={
         'path': '/protected/B', 'headers': {'X-Request-ID': 'newid'},
         'credential_source_digest': source, 'credential_header_names': ['authorization']})
@@ -147,7 +148,7 @@ def test_replay_editor_can_remove_query_and_body_and_override_header_casing(setu
     def run(_record, request, _principal):
         seen.append(request)
         return {'success': True, 'status': 200, 'body': 'ok', 'truncated': False}
-    monkeypatch.setattr(api, '_run_arena_http', run)
+    monkeypatch.setattr(http_actions, 'run_arena_http', run)
     response = operator.post(f'/arenas/{arena}/http/transactions/{parent}/replay', json={
         'params': {}, 'replace_params': True, 'body': '', 'headers': {'authorization': 'new-secret'}})
     assert response.status_code == 200, response.text
@@ -170,7 +171,7 @@ def test_agent_access_tracks_successful_capture_despite_cross_actor_dedup(setup)
 def test_agent_cannot_inherit_private_credentials_by_using_replay_parent(setup, monkeypatch):
     _, arena, _, agent = setup
     private = capture(arena, '/private-only', actor='r3-operator', token='private-control-token')
-    monkeypatch.setattr(api, '_run_arena_http', lambda *_: {'success': True, 'status': 200, 'body': 'ok'})
+    monkeypatch.setattr(http_actions, 'run_arena_http', lambda *_: {'success': True, 'status': 200, 'body': 'ok'})
     rejected = agent.post(f'/arenas/{arena}/http/transactions/{private}/replay', json={})
     assert rejected.status_code == 403
 

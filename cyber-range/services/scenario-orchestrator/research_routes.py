@@ -501,6 +501,24 @@ def list_arena_steps(instance_id: str, filters: StepFilters = Depends(),
                                limit=limit, before=before)
 
 
+class LinkStepRequest(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    hypothesis_id: str = Field(min_length=1, max_length=80)
+
+
+@router.post("/arenas/{instance_id}/steps/{step_id}/link")
+def link_step(instance_id: str, step_id: int, req: LinkStepRequest,
+              principal: Principal = Depends(require_principal)):
+    """RE-10: an operator says which hypothesis an action tested. Linking again moves it."""
+    require_operator(principal)
+    _arena(instance_id)
+    linked = research_steps.link(step_id, instance_id, req.hypothesis_id, principal.name)
+    if linked is None:
+        raise HTTPException(status_code=404, detail="no such operation or hypothesis here")
+    return linked
+
+
 @router.get("/findings/{finding_id}/trace")
 def trace_finding(finding_id: str, principal: Principal = Depends(require_principal)):
     """From a finding to the hypothesis it answers and every step taken for it."""

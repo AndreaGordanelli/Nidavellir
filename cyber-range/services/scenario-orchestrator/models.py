@@ -415,6 +415,7 @@ class ResearchStep(Base):
         Index("ix_steps_arena_tool", "arena_id", "tool", "id"),
         Index("ix_steps_campaign", "campaign_id", "id"),
         Index("ix_steps_hypothesis", "hypothesis_id", "id"),
+        Index("ix_steps_route", "arena_id", "route"),
         Index("ix_steps_digest", "digest"),
         Index("ix_steps_job", "job_id"),
     )
@@ -436,10 +437,27 @@ class ResearchStep(Base):
     status: Mapped[int | None] = mapped_column(Integer)  # HTTP status or exit code
     response_bytes: Mapped[int | None] = mapped_column(Integer)
     elapsed_ms: Mapped[int | None] = mapped_column(Integer)
+    route: Mapped[str | None] = mapped_column(Text)  # HTTP path with its ids folded
+    account: Mapped[str | None] = mapped_column(Text)  # whom the request was sent as
     digest: Mapped[str | None] = mapped_column(Text)
     job_id: Mapped[str | None] = mapped_column(Text)
     replay_of: Mapped[str | None] = mapped_column(Text)
     at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+
+
+class HttpAccount(Base):
+    """The credentials of one user of an arena's target (RE-11). Values are encrypted
+    and never leave the server; this is not evidence and is not in the events."""
+
+    __tablename__ = "http_accounts"
+
+    arena_id: Mapped[str] = mapped_column(Text, primary_key=True)
+    name: Mapped[str] = mapped_column(Text, primary_key=True)
+    header_names: Mapped[str] = mapped_column(Text, nullable=False)
+    encrypted_headers: Mapped[str] = mapped_column(Text, nullable=False)
+    source: Mapped[str] = mapped_column(Text, nullable=False)  # a digest, or "typed"
+    created_by: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
 
 
 class Direction(Base):
