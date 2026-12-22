@@ -1992,7 +1992,46 @@ def console_campaign_hypotheses(campaign_id):
     if not _CAMPAIGN_ID.fullmatch(campaign_id):
         return _review_unknown("campaign")
     return _campaign_proxy("GET", f"{_CAMPAIGN_API}/{campaign_id}/hypotheses", params={
-        key: request.args[key] for key in ("status", "before", "limit") if key in request.args})
+        key: request.args[key] for key in ("status", "state", "owner", "source", "area", "before",
+                                           "limit") if key in request.args})
+
+
+@app.route("/api/console/research/campaigns/<campaign_id>/<any(overview,resume,context):view>")
+def console_campaign_state(campaign_id, view):
+    """RE-05, RE-07: where the campaign stands, the agents' packet, and its knowledge."""
+    if not _CAMPAIGN_ID.fullmatch(campaign_id):
+        return _review_unknown("campaign")
+    return _campaign_proxy("GET", f"{_CAMPAIGN_API}/{campaign_id}/{view}", params={
+        key: request.args[key] for key in ("since", "q", "kind", "state", "stale", "offset")
+        if key in request.args})
+
+
+@app.route("/api/console/research/campaigns/<campaign_id>/context/<ref>")
+def console_campaign_record(campaign_id, ref):
+    if not _CAMPAIGN_ID.fullmatch(campaign_id):
+        return _review_unknown("campaign")
+    return _campaign_proxy(
+        "GET", f"{_CAMPAIGN_API}/{campaign_id}/context/{quote(ref, safe=':')}")
+
+
+@app.route("/api/console/research/campaigns/<campaign_id>/knowledge", methods=["POST"])
+def console_campaign_remember(campaign_id):
+    if not _CAMPAIGN_ID.fullmatch(campaign_id):
+        return _review_unknown("campaign")
+    body, refused = _campaign_body("entry")
+    return refused or _campaign_proxy(
+        "POST", f"{_CAMPAIGN_API}/{campaign_id}/knowledge", payload=body)
+
+
+@app.route("/api/console/research/campaigns/<campaign_id>/knowledge/<int:entry_id>/review",
+           methods=["POST"])
+def console_campaign_knowledge_review(campaign_id, entry_id):
+    """An operator confirms or rejects what an agent or a note claims."""
+    if not _CAMPAIGN_ID.fullmatch(campaign_id):
+        return _review_unknown("campaign")
+    body, refused = _campaign_body("review")
+    return refused or _campaign_proxy(
+        "POST", f"{_CAMPAIGN_API}/{campaign_id}/knowledge/{entry_id}/review", payload=body)
 
 
 @app.route("/api/console/research/checkouts")

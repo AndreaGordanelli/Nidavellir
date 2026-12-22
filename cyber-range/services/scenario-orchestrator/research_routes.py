@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import re
+from datetime import datetime
 from typing import Literal
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query
@@ -18,6 +19,7 @@ from sqlalchemy import func, select
 
 import bindings
 import campaign_membership
+import campaign_overview
 import campaigns
 import finding_groups
 import http_transactions
@@ -26,12 +28,14 @@ import projection
 import research_integrity as ri
 import research_scope
 import research_steps
+import resume
 import validation_evidence
 from access import OPERATOR_ROLES, require_arena_member, require_binding, require_operator
 from auth import Principal, require_principal
 from database import Database
 from http_routes import StepFilters
 from models import CampaignArena, Deployment, Finding, Hypothesis
+from timeutil import db_now, to_db
 
 logger = logging.getLogger("API")
 router = APIRouter()
@@ -456,14 +460,32 @@ def add_research_campaign_arena(campaign_id: str, req: CampaignArenaJoin,
 @router.get("/research/campaigns/{campaign_id}/hypotheses")
 def list_research_campaign_hypotheses(campaign_id: str,
                                       status: Literal["open", "tested"] | None = None,
+                                      state: Literal[campaign_overview.STATES] | None = None,  # type: ignore[valid-type]
+                                      owner: str | None = Query(default=None, max_length=128),
+                                      source: str | None = Query(default=None, max_length=64),
+                                      area: str | None = Query(default=None, max_length=1024),
                                       before: int | None = Query(default=None, ge=1),
                                       limit: int = Query(default=50, ge=1, le=200),
                                       principal: Principal = Depends(require_principal)):
-    """Newest first, whichever arena each was registered in."""
+    """Newest first, whichever arena each was registered in. A hypothesis is ``open``
+    until its first step, ``testing`` until it is closed, then ``decided``."""
     require_operator(principal)
     _campaign(lambda: campaigns.require(db, campaign_id))
-    return {"campaign_id": campaign_id, **research_scope.list_hypotheses(
-        campaign_id, status=status, before=before, limit=limit)}
+    return campaign_overview.hypotheses(campaign_id, status=status, state=state, owner=owner,
+                                        source=source, area=area, before=before, limit=limit)
+
+
+@router.get("/research/campaigns/{campaign_id}/overview")
+def research_campaign_overview(campaign_id: str, since: datetime | None = None,
+                               principal: Principal = Depends(require_principal)):
+    """RE-07: who works on what, what waits for the operator, direction, counts, findings
+    with what each still needs, and what changed after ``since`` (default: 7 days)."""
+    require_operator(principal)
+    campaign = db.get_campaign(campaign_id)
+    if campaign is None:
+        raise HTTPException(status_code=404, detail="campaign not found")
+    return campaign_overview.overview(
+        campaign, to_db(since) if since else db_now() - resume.OPERATOR_WINDOW)
 
 
 @router.get("/research/unassigned-arenas")

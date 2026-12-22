@@ -1962,6 +1962,18 @@ needs a researcher binding on a live arena of the campaign; a pause halts writes
 `POST /arenas/{id}/hypotheses` answers 409 `already_refuted` when a hypothesis with the same
 `dedup_key` was refuted or stopped by the operator; `?reopens=<its id>` registers it anyway.
 
+## Campaign overview (RE-07)
+
+- `GET /research/campaigns/{id}/overview?since=` answers where a campaign stands: live arenas
+  with their agents and last steps, what waits for the operator (`now.waiting`, the most
+  blocking first), open direction, hypotheses by state, findings with the report checks they
+  still fail and their disclosure state, kept report drafts, ended arenas, and what changed
+  after `since` (default: seven days ago). Operators only.
+- `GET /research/campaigns/{id}/hypotheses` also filters by `state` (`open` before its first
+  step, `testing`, `decided`), `owner` (registered it or took a step for it), and `source` with
+  `area` (a directory that was read or cited for it). Each row has its last step, its files
+  and who worked on it.
+
 ## Testing with mock mode
 
 When `MOCK_MODE=true`, deployments simulate infrastructure without real provisioning:

@@ -216,6 +216,9 @@ def test_direction_and_http_tool_proxies(client, upstream):  # noqa: F811
         ("POST", f"{BASE}/{CID}/sources/a b/unpin",
          f"/research/campaigns/{CID}/sources/a%20b/unpin", None),
         ("POST", f"{BASE}/{CID}/code/read", f"/research/campaigns/{CID}/code/read", {"path": "a"}),
+        ("POST", f"{BASE}/{CID}/knowledge", f"/research/campaigns/{CID}/knowledge", {"kind": "fact"}),
+        ("POST", f"{BASE}/{CID}/knowledge/7/review",
+         f"/research/campaigns/{CID}/knowledge/7/review", {"state": "confirmed"}),
         ("POST", f"{arena}/steps/9/link", "/arenas/a1/steps/9/link", {"hypothesis_id": "H"}),
         ("POST", f"{arena}/http/accounts", "/arenas/a1/http/accounts", {"name": "alice"}),
         ("DELETE", f"{arena}/http/accounts/alice b", "/arenas/a1/http/accounts/alice%20b", None))
@@ -228,5 +231,8 @@ def test_direction_and_http_tool_proxies(client, upstream):  # noqa: F811
         client.open(path, method=method, json=body or {}, headers={"X-CSRFToken": token})
         assert upstream.calls[-1][:2] == (method, f"http://orch{target}")
         assert upstream.calls[-1][3] == body
+    for path in ("overview", "resume", "context", "context/hypothesis:H-1"):
+        client.get(f"{BASE}/{CID}/{path}")
+        assert upstream.calls[-1][1] == f"http://orch/research/campaigns/{CID}/{path}"
     client.get(f"{arena}/http/routes?target=/api&bogus=1")
     assert upstream.calls[-1][1] == "http://orch/arenas/a1/http/routes"

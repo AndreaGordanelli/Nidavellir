@@ -272,37 +272,49 @@ def _known_ground(session, campaign_id: str, focus: str) -> tuple[list[dict], li
 def _findings(session, campaign_id: str, *, agent: str | None, arenas: list[str]) -> list[dict]:
     """Each finding with the report checks it still fails; duplicates are left to their
     original. An agent's kept drafts come first: they are not reported yet."""
-    db, items = Database(), []
+    items = []
     for arena_id in arenas:
-        for draft in finding_drafts.drafts(db, arena_id, agent).values():
+        for draft in finding_drafts.drafts(Database(), arena_id, agent).values():
             if not draft["finding_id"]:
                 items.append({"draft_id": draft["draft_id"], "arena_id": arena_id,
                               "title": _clip(draft["fields"].get("title") or "untitled", 110),
                               "needs": ["report_finding with this draft_id"]})
+    for row, needs, _ in finding_needs(session, campaign_id, agent=agent is not None,
+                                       detailed=MAX_DETAILED_FINDINGS):
+        items.append(_known({
+            "ref": f"finding:{row.id}", "title": _clip(row.title, 110), "severity": row.severity,
+            "arena_id": row.arena_id, "by": row.actor,
+            "needs": None if needs is None else needs or ["nothing: ready"]}))
+    return items
+
+
+def finding_needs(session, campaign_id: str, *, agent: bool,
+                  detailed: int | None = None) -> list[tuple]:
+    """``(finding, failed report checks, verified)``, newest first, without duplicates. The
+    checks are read for the newest ``detailed`` ones only; the others have None."""
+    db = Database()
     rows = [row for row in session.scalars(select(Finding).where(
         Finding.campaign_id == campaign_id).order_by(Finding.event_id.desc()))
         if row.relation != "duplicate" and not (agent and row.manual)]
-    detailed = rows[:MAX_DETAILED_FINDINGS]
     reports = {event["id"]: event for event in db.read_events(campaign_id=campaign_id)}
-    writeups: dict[str, list] = {}
-    for arena_id in {row.arena_id for row in detailed}:
-        writeups[arena_id] = db.list_events(arena_id, limit=None, types=("finding_writeup",))
-    for row in rows:
-        item = {"ref": f"finding:{row.id}", "title": _clip(row.title, 110),
-                "severity": row.severity, "arena_id": row.arena_id, "by": row.actor}
-        if row in detailed and row.event_id in reports:
-            event = reports[row.event_id]
-            finding = {**(event["payload"] or {}), "ts": event["ts"]}
-            current = writeup.state(finding, writeups[row.arena_id])
-            # An agent is never told whether the validator or an operator confirmed it.
-            verified = None if agent else row.operator_verdict != "refuted" and (
-                row.operator_verdict == "confirmed"
-                or (finding.get("validation") or {}).get("confirmed") is True)
-            checks = writeup.readiness(finding, current["sections"], verified=verified)["checks"]
-            item["needs"] = [check["label"] for check in checks
-                             if check["blocking"] and not check["ok"]] or ["nothing: ready"]
-        items.append(_known(item))
-    return items
+    writeups = {arena_id: db.list_events(arena_id, limit=None, types=("finding_writeup",))
+                for arena_id in {row.arena_id for row in rows[:detailed]}}
+    result = []
+    for number, row in enumerate(rows):
+        if (detailed is not None and number >= detailed) or row.event_id not in reports:
+            result.append((row, None, None))
+            continue
+        event = reports[row.event_id]
+        finding = {**(event["payload"] or {}), "ts": event["ts"]}
+        current = writeup.state(finding, writeups[row.arena_id])
+        # An agent is never told whether the validator or an operator confirmed it.
+        verified = None if agent else row.operator_verdict != "refuted" and (
+            row.operator_verdict == "confirmed"
+            or (finding.get("validation") or {}).get("confirmed") is True)
+        checks = writeup.readiness(finding, current["sections"], verified=verified)["checks"]
+        result.append((row, [check["label"] for check in checks
+                             if check["blocking"] and not check["ok"]], verified))
+    return result
 
 
 # --- the packet ----------------------------------------------------------------------------
