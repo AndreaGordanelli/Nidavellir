@@ -159,6 +159,9 @@ def test_older_steps_are_linked_only_when_a_record_says_so(tmp_path, monkeypatch
         stored = http_transactions.record(lab, request={"node": "v", "method": "PUT",
                                                         "path": "/only-on-disk"},
                                           response={"status": 204, "body_bytes": 0}, actor=agent)
+        # The store can be shared with another database, whose arenas have no event here.
+        http_transactions.record("of-another-database", request={"path": "/x"},
+                                 response={"status": 200}, actor=agent)
         session.commit()
         before = projection.event_digest(session)
 

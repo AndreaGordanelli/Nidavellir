@@ -118,11 +118,14 @@ def _link_findings(session, arena_id: str) -> None:
 
 
 def index_stored(session) -> int:
-    """Record stored transactions no event names, so the ledger can list them."""
-    added = 0
+    """Record stored transactions no event names, so the ledger can list them. The store
+    may hold arenas of another database: those have no event here and are left alone."""
+    added, known = 0, set(session.scalars(select(Event.lab_id).distinct()))
     for arena_id, digest, manifest in http_transactions.unindexed(
             set(session.execute(select(ResearchStep.arena_id, ResearchStep.digest).where(
                 ResearchStep.tool == "http")).tuples())):
+        if arena_id not in known:
+            continue
         try:
             _, envelope = http_transactions.get(arena_id, digest)
         except http_transactions.HttpTransactionError:
