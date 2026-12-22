@@ -1897,6 +1897,29 @@ reopens it (`409 not_shelved` otherwise); the streak restarts, coverage is kept.
 `coverage_pct`, `hypotheses {open, tested}`, `sweeps`, `zero_streak`, plus `reopen_on`
 when shelved) only for arenas using the layer; the 2048-byte cap is unchanged.
 
+## Steps, direction and accounts (RE-02, RE-06, RE-11)
+
+**Steps.** `GET /arenas/{id}/steps` and `GET /research/campaigns/{id}/steps` list every
+HTTP request, command, page visit, PoC job and file transfer with its actor, hypothesis
+and result. Filters: `actor`, `actor_kind`, `hypothesis_id`, `unlinked`, `node`, `method`,
+`target`, `route`, `digest`, `result`, `status` (`403` or `4xx`), `since`, `until`.
+`GET /arenas/{id}/http/transactions` takes the same filters;
+`GET /arenas/{id}/http/routes` groups them by route.
+`GET /findings/{id}/trace` returns a finding, its hypothesis and every step behind both.
+`POST /arenas/{id}/steps/{step_id}/link` with `{"hypothesis_id"}` lets an operator say
+which hypothesis an action tested.
+
+**Direction.** `POST /arenas/{id}/directions` or `/research/campaigns/{id}/directions`
+sends `{kind, text, hypothesis_id?, step_id?, agent?, reply_to?}`; `kind` is `focus`,
+`constraint`, `question`, `stop_hypothesis` or `answer`. `GET` on the same path returns
+the messages with their state per agent, and `POST /directions/{id}/close` withdraws one.
+Operators only. Evaluation arenas answer 409.
+
+**HTTP accounts.** `POST /arenas/{id}/http/accounts` saves `{name, headers}` or
+`{name, from_digest}`; `GET` lists names and header names, `DELETE .../{name}` removes one.
+Values are never returned. `http/request` and `replay` accept `account` or
+`without_account` from operators.
+
 ## Testing with mock mode
 
 When `MOCK_MODE=true`, deployments simulate infrastructure without real provisioning:

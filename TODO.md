@@ -27,23 +27,24 @@ Design, evidence and acceptance for each task:
 First delivery, in this order: RE-01, RE-02, RE-03, RE-06, then RE-11 with the RE-10 frame it needs.
 
 **Foundation**
-- [ ] **RE-01 — Campaign owns the research;** arenas are disposable. Includes TB-01.
-- [ ] **RE-02 — Every step linked** to actor, hypothesis and evidence; indexed HTTP ledger.
-- [ ] **RE-03 — Fewer wasted calls:** bounded PoC wait, draft-first findings, budget in each answer.
+- [x] **RE-01 — Campaign owns the research;** arenas are disposable. Includes TB-01.
+- [x] **RE-02 — Every step linked** to actor, hypothesis and evidence; indexed HTTP ledger.
+- [x] **RE-03 — Fewer wasted calls:** bounded PoC wait, draft-first findings, budget in each answer.
 
 **Context over the codebase**
 - [ ] **RE-04 — Code workspace for any language,** shared by human and agent. **Depends:** RE-01.
 - [ ] **RE-05 — Knowledge and resume packet,** with staleness by code revision. **Depends:** RE-02, RE-04.
 
 **Human and agent on the same line**
-- [ ] **RE-06 — Direction channel** from operator to a working agent. **Depends:** RE-01.
+- [x] **RE-06 — Direction channel** from operator to a working agent. **Depends:** RE-01.
 - [ ] **RE-07 — Campaign page.** **Depends:** RE-02, RE-06; its code area needs RE-04.
 - [ ] **RE-08 — Hypothesis page and decision queue.** **Depends:** RE-02.
 - [ ] **RE-09 — Arena life and rechecks.** Closes RV-9, PLAT-R7 and PLAT-R8. **Depends:** RE-01.
 
 **Tools**
-- [ ] **RE-10 — Shared tool frame:** log, detail, act. Built with RE-11. **Depends:** RE-02.
-- [ ] **RE-11 — HTTP.** **Depends:** RE-02; *send to agent* needs RE-06.
+- [ ] **RE-10 — Shared tool frame:** log, detail, act. Built with RE-11; HTTP is on it, the
+  other tools move to it in RE-12 to RE-17. **Depends:** RE-02.
+- [x] **RE-11 — HTTP.** **Depends:** RE-02; *send to agent* needs RE-06.
 - [ ] **RE-12 — Confined PoC.** **RE-13 — Shell & logs.** **Depends:** RE-10.
 - [ ] **RE-14 — Code.** **Depends:** RE-04, RE-10.
 - [ ] **RE-15 — Browser.** **RE-16 — Files.** **RE-17 — Service forwards.** **Depends:** RE-10.
@@ -556,8 +557,8 @@ Fixes are code and tests only; nothing was deployed.
 
 ## Trust boundary (Fable Phase 3)
 
-- [ ] **TB-01 — Bindings and findings as tables (FR-21)** — first: fixes the 256-event
-  binding window correctness risk.
+- [x] **TB-01 — Bindings and findings as tables (FR-21)** — first: fixes the 256-event
+  binding window correctness risk. Done in RE-01.
 - [ ] **TB-02 — Central deny-by-default policy (FR-20).**
 - [ ] **TB-03 — Individual human users (FR-22)** so timelines attribute each person.
 - [ ] **TB-04 — Docker authority out of the API (FR-23)**; measure today's interactive
