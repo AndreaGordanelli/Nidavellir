@@ -59,7 +59,9 @@ def _by_span(calls: list, step: ResearchStep) -> str | None:
 def _by_probe_order(session, arena_id: str, steps: dict[int, ResearchStep]) -> dict[int, str]:
     found, outstanding = {}, defaultdict(list)
     for event in session.scalars(select(Event).where(Event.lab_id == arena_id, (
-            Event.type == ri.HYPOTHESIS_PROBE) | Event.id.in_(list(steps))).order_by(Event.id)):
+            Event.type == ri.HYPOTHESIS_PROBE) | Event.id.in_(select(ResearchStep.id).where(
+                ResearchStep.arena_id == arena_id, ResearchStep.basis == "unrecorded")))
+            .order_by(Event.id)):
         step = steps.get(event.id)
         if step is None:
             payload = json.loads(event.payload)

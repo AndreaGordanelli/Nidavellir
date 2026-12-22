@@ -229,18 +229,36 @@ def _cite_causality(session, finding_id, arena_id, causality):
               name)
 
 
+def _known(session, kind, *key):
+    """What a step refers to: its hypothesis, whether its actor held a binding, its
+    campaign. A replay keeps the answers until an event can change them (``rebuild``)."""
+    kept = session.info.get("replay")
+    if kept is not None and (kind, key) in kept:
+        return kept[kind, key]
+    if kind == "hypothesis":
+        row = find_hypothesis(session, *key)
+        found = row.id if row else None
+    elif kind == "bound":
+        found = session.get(AgentBinding, key) is not None
+    else:
+        found = campaign_id_of(session, *key)
+    if kept is not None:
+        kept[kind, key] = found
+    return found
+
+
 def _step(tool, fields):
     """A handler that writes one step; ``fields(payload)`` gives its own columns."""
     def handler(session, event, payload):
         cited = payload.get("hypothesis_id")
-        row = find_hypothesis(session, event.lab_id, cited) if cited else None
-        bound = session.get(AgentBinding, (event.lab_id, event.actor)) is not None
+        tested = _known(session, "hypothesis", event.lab_id, cited) if cited else None
+        bound = _known(session, "bound", event.lab_id, event.actor)
         values = {"result": "ok", "node": payload.get("node"), **fields(payload)}
         session.add(ResearchStep(**{
             "id": event.id, "arena_id": event.lab_id,
-            "campaign_id": campaign_id_of(session, event.lab_id),
-            "hypothesis_id": row.id if row else None,
-            "basis": "cited" if row else "none" if "hypothesis_id" in payload else "unrecorded",
+            "campaign_id": _known(session, "campaign", event.lab_id),
+            "hypothesis_id": tested,
+            "basis": "cited" if tested else "none" if "hypothesis_id" in payload else "unrecorded",
             "actor": event.actor, "actor_kind": "agent" if bound else "human",
             "tool": tool, "at": event.ts, **values}))
     return handler
@@ -286,10 +304,15 @@ def _poc_finished(session, event, payload):
 def _linked(session, event, payload):
     """Steps given their hypothesis after the fact: by an operator, or by the import
     from older records (``basis`` says how)."""
-    for link in payload.get("links") or []:
-        row = find_hypothesis(session, event.lab_id, link.get("hypothesis_id"))
-        step = session.get(ResearchStep, link.get("step") or 0)
-        if row is not None and step is not None and step.arena_id == event.lab_id:
+    links = payload.get("links") or []
+    steps = {step.id: step for step in session.scalars(select(ResearchStep).where(
+        ResearchStep.id.in_([link.get("step") for link in links]),
+        ResearchStep.arena_id == event.lab_id))} if links else {}
+    rows = {cited: find_hypothesis(session, event.lab_id, cited)
+            for cited in {link.get("hypothesis_id") for link in links}}
+    for link in links:
+        row, step = rows[link.get("hypothesis_id")], steps.get(link.get("step"))
+        if row is not None and step is not None:
             step.hypothesis_id, step.basis = row.id, link.get("basis") or "linked"
     for link in payload.get("findings") or []:
         row = find_hypothesis(session, event.lab_id, link.get("hypothesis_id"))
@@ -363,6 +386,14 @@ def apply(session, event: Event) -> None:
 
 # --- rebuild ------------------------------------------------------------------------
 
+# Event types that change neither memberships nor bindings, so a replay may keep what
+# it looked up. Any type not listed here drops it.
+_KEEPS_NAMES = frozenset({
+    "http_request", "agent_exec", "browser_visit", "file_upload", "file_download",
+    "poc_job_submitted", "poc_job_finished", STORED_EVENT, FAILED_EVENT, LINK_EVENT,
+    "finding", VERIFICATION_EVENT, ri.HYPOTHESIS_REGISTERED, ri.HYPOTHESIS_TESTED})
+
+
 def rebuild(session) -> int:
     """Replay every projected event, oldest first, into empty tables."""
     if session.bind.dialect.name == "postgresql":
@@ -375,25 +406,24 @@ def rebuild(session) -> int:
     count = 0
     # Probes are most of the stream. No handler reads their count, so they are added
     # up here and written once; what a citation names is kept until that can change.
-    named: dict[tuple, int | None] = {}
+    named = session.info["replay"] = {}
     probes: Counter = Counter()
     query = select(Event).where(Event.type.in_(sorted(TYPES))).order_by(Event.id)
     for event in session.scalars(query.execution_options(yield_per=1000)):
         count += 1
         if event.type == ri.HYPOTHESIS_PROBE:
-            key = (event.lab_id, json.loads(event.payload).get("hypothesis_id"))
-            if key not in named:
-                row = find_hypothesis(session, *key)
-                named[key] = row.id if row else None
-            probes[named[key]] += 1
+            probes[_known(session, "hypothesis", event.lab_id,
+                          json.loads(event.payload).get("hypothesis_id"))] += 1
             continue
         apply(session, event)
-        if event.type == ARENA_EVENT:
+        if event.type not in _KEEPS_NAMES:
             named.clear()
         elif event.type == ri.HYPOTHESIS_REGISTERED:  # may answer an unknown citation, or
             row = session.get(Hypothesis, event.id)   # take one over from the campaign
-            for key in [k for k in named if row and k[1] in (row.contract_id, row.key)]:
+            for key in [k for k in named if row and k[0] == "hypothesis"
+                        and k[1][1] in (row.contract_id, row.key)]:
                 del named[key]
+    del session.info["replay"]
     for hypothesis_id, used in probes.items():
         session.execute(update(Hypothesis).where(Hypothesis.id == hypothesis_id)
                         .values(probes_used=used))
