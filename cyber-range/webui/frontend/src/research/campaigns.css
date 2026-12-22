@@ -65,3 +65,22 @@
 .campaign-findings th small {
   display: block;
 }
+.campaign-filter {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+}
+.campaign-hypotheses tbody th {
+  width: 55%;
+}
+.campaign-claim {
+  display: block;
+  font-family: var(--sans, inherit);
+  font-size: 13px;
+  font-weight: 500;
+  letter-spacing: 0;
+  line-height: 1.45;
+  text-transform: none;
+  overflow-wrap: anywhere;
+}

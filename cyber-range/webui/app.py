@@ -877,7 +877,7 @@ def console_arena_create():
     result, status = _api_post("/deploy", {
         "scenario": scenario, "instance_id": instance_id, "provider": provider,
         "engagement_purpose": purpose, "participant_mode": participant,
-        "engagement_time_box_seconds": time_box,
+        "engagement_time_box_seconds": time_box, **_launch_campaign(body),
     })
     return jsonify(result), status
 
@@ -929,9 +929,14 @@ def console_custom_arena_create():
     result, status = _api_post("/arenas/custom", {
         "instance_id": name, "provider": provider, **selections,
         "engagement_purpose": purpose, "participant_mode": participant,
-        "engagement_time_box_seconds": time_box,
+        "engagement_time_box_seconds": time_box, **_launch_campaign(body),
     })
     return jsonify(result), status
+
+
+def _launch_campaign(body):
+    """The campaign to launch into, when one was chosen; the service validates it."""
+    return {"campaign_id": body["campaign_id"]} if body.get("campaign_id") else {}
 
 
 def _console_research_request(body, *, launch=False):
@@ -972,7 +977,7 @@ def _console_research_request(body, *, launch=False):
             or time_box not in _ENGAGEMENT_TIME_BOXES):
         return None, "Choose a valid purpose, participant and engagement time box"
     payload.update(engagement_purpose=purpose, participant_mode=participant,
-                   engagement_time_box_seconds=time_box)
+                   engagement_time_box_seconds=time_box, **_launch_campaign(body))
     if kind in ("git", "bundle"):
         if kind == "bundle":
             digest = body.get("artifact_digest")
@@ -1969,6 +1974,29 @@ def console_campaign(campaign_id):
     if not _CAMPAIGN_ID.fullmatch(campaign_id):
         return _review_unknown("campaign")
     return _campaign_proxy("GET", f"{_CAMPAIGN_API}/{campaign_id}")
+
+
+@app.route("/api/console/research/campaigns/<campaign_id>/arenas", methods=["POST"])
+def console_campaign_add_arena(campaign_id):
+    """Give an arena and its research to the campaign."""
+    if not _CAMPAIGN_ID.fullmatch(campaign_id):
+        return _review_unknown("campaign")
+    body, refused = _campaign_body("arena reference")
+    return refused or _campaign_proxy(
+        "POST", f"{_CAMPAIGN_API}/{campaign_id}/arenas", payload=body)
+
+
+@app.route("/api/console/research/campaigns/<campaign_id>/hypotheses")
+def console_campaign_hypotheses(campaign_id):
+    if not _CAMPAIGN_ID.fullmatch(campaign_id):
+        return _review_unknown("campaign")
+    return _campaign_proxy("GET", f"{_CAMPAIGN_API}/{campaign_id}/hypotheses", params={
+        key: request.args[key] for key in ("status", "before", "limit") if key in request.args})
+
+
+@app.route("/api/console/research/unassigned-arenas")
+def console_unassigned_arenas():
+    return _campaign_proxy("GET", "/research/unassigned-arenas")
 
 
 @app.route("/api/console/research/campaigns/<campaign_id>/findings", methods=["POST"])

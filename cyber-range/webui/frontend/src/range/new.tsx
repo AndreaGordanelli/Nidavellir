@@ -13,6 +13,7 @@ import {
   BackLink,
   DisabledReason,
 } from "../ui";
+import { CampaignSelect } from "../research/campaign-arenas";
 import { ScenarioTopology } from "./index";
 import { TopologyPreview } from "./topology";
 type LaunchOptions = {
@@ -69,6 +70,9 @@ export function NewArena() {
   const [purpose, setPurpose] = useState("discovery");
   const [participant, setParticipant] = useState("operator");
   const [timeBox, setTimeBox] = useState(3600);
+  const [campaign, setCampaign] = useState(
+    new URLSearchParams(window.location.search).get("campaign") ?? "",
+  );
   const [pending, setPending] = useState(false);
   const [submitError, setSubmitError] = useState("");
   const launchWhy = useId();
@@ -132,6 +136,9 @@ export function NewArena() {
             engagement_purpose: purpose,
             participant_mode: participant,
             engagement_time_box_seconds: timeBox,
+            ...(campaign && purpose !== "benchmark"
+              ? { campaign_id: campaign }
+              : {}),
           }),
         },
       );
@@ -334,6 +341,9 @@ export function NewArena() {
                 <option value="agent">Agent-led</option>
               </select>
             </label>
+            {purpose !== "benchmark" && (
+              <CampaignSelect value={campaign} onChange={setCampaign} />
+            )}
             <label>
               Time box
               <select

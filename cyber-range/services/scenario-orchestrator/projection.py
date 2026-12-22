@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections import Counter
 
 from sqlalchemy import delete, select, update
 
@@ -235,10 +236,30 @@ def rebuild(session) -> int:
         session.execute(delete(table))
     session.expire_all()
     count = 0
+    # Probes are most of the stream. No handler reads their count, so they are added
+    # up here and written once; what a citation names is kept until that can change.
+    named: dict[tuple, int | None] = {}
+    probes: Counter = Counter()
     query = select(Event).where(Event.type.in_(sorted(TYPES))).order_by(Event.id)
     for event in session.scalars(query.execution_options(yield_per=1000)):
-        apply(session, event)
         count += 1
+        if event.type == ri.HYPOTHESIS_PROBE:
+            key = (event.lab_id, json.loads(event.payload).get("hypothesis_id"))
+            if key not in named:
+                row = find_hypothesis(session, *key)
+                named[key] = row.id if row else None
+            probes[named[key]] += 1
+            continue
+        apply(session, event)
+        if event.type == ARENA_EVENT:
+            named.clear()
+        elif event.type == ri.HYPOTHESIS_REGISTERED:  # may answer an unknown citation, or
+            row = session.get(Hypothesis, event.id)   # take one over from the campaign
+            for key in [k for k in named if row and k[1] in (row.contract_id, row.key)]:
+                del named[key]
+    for hypothesis_id, used in probes.items():
+        session.execute(update(Hypothesis).where(Hypothesis.id == hypothesis_id)
+                        .values(probes_used=used))
     state = session.get(ProjectionState, NAME)
     if state is None:
         state = ProjectionState(name=NAME)

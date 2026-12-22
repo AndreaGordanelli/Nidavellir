@@ -330,8 +330,13 @@ class RestClient:
         return self._request("POST", f"/arenas/{arena_id}/hypotheses", api_key,
                              json=contract)
 
-    def list_hypotheses(self, api_key: str, arena_id: str) -> dict:
-        return self._request("GET", f"/arenas/{arena_id}/hypotheses", api_key)
+    def list_hypotheses(self, api_key: str, arena_id: str, status: str | None = None,
+                        before: int | None = None) -> dict:
+        query = urllib.parse.urlencode({key: value for key, value in
+                                        (("status", status), ("before", before))
+                                        if value is not None})
+        return self._request("GET", f"/arenas/{arena_id}/hypotheses{'?' if query else ''}{query}",
+                             api_key)
 
     def mark_hypothesis_tested(self, api_key: str, arena_id: str, hypothesis_id: str,
                                outcome: str, note: str | None = None,

@@ -526,9 +526,12 @@ def build_server(cfg: GatewayConfig | None = None, context: GatewayContext | Non
             return tools.register_hypothesis(ctx(), arena_id=arena_id, contract=contract)
 
         @mcp.tool()
-        def list_hypotheses(arena_id: str) -> dict:
-            """Hypotheses on this arena with status, outcome and probes used."""
-            return tools.list_hypotheses(ctx(), arena_id=arena_id)
+        def list_hypotheses(arena_id: str, status: str | None = None,
+                            before: int | None = None) -> dict:
+            """Hypotheses of this arena's campaign, newest first, from every arena it had:
+            status, outcome, probes used and left. status: open or tested. A page holds
+            200; pass next_before as before for older ones."""
+            return tools.list_hypotheses(ctx(), arena_id=arena_id, status=status, before=before)
 
         @mcp.tool()
         def mark_hypothesis_tested(arena_id: str, hypothesis_id: str, outcome: str,

@@ -609,6 +609,57 @@ export type CampaignSummary = {
   findings: CampaignFinding[];
   by_disclosure_state: Record<DisclosureState, number>;
   unresolved: string[];
+  lineage: string | null;
+  arenas: CampaignArena[];
+  research: {
+    research_mode: boolean;
+    status: "active" | "shelved";
+    coverage: { planned: number; reviewed: number; ratio: number };
+    sweep_count: number;
+    hypotheses: {
+      open: number;
+      tested: number;
+      outcomes: Record<string, number>;
+    };
+  };
+};
+export type CampaignArena = {
+  arena_id: string;
+  name: string | null;
+  scenario: string | null;
+  status: string | null;
+  source: string;
+  joined_by: string;
+  joined_at: string;
+};
+export type UnassignedArena = {
+  arena_id: string;
+  name: string | null;
+  scenario: string | null;
+  status: string | null;
+  findings: number;
+  hypotheses: number;
+};
+export type HypothesisView = {
+  id: string;
+  arena_id: string;
+  status: "open" | "tested";
+  outcome: string | null;
+  note: string | null;
+  source: string | null;
+  probe_budget: number;
+  probes_used: number;
+  probes_left: number;
+  registered_by: string;
+  registered_at: string;
+  tested_by: string | null;
+  tested_at: string | null;
+  contract: Record<string, unknown>;
+};
+export type HypothesisPage = {
+  counts: { open: number; tested: number };
+  hypotheses: HypothesisView[];
+  next_before: number | null;
 };
 export type CampaignListItem = {
   campaign_id: string;
@@ -617,6 +668,8 @@ export type CampaignListItem = {
   created_at: string;
   actor: string;
   finding_groups: number;
+  arenas: number;
+  hypotheses: number;
 };
 
 export type DeployPhase = {

@@ -36,6 +36,7 @@ def test_writes_require_session_and_csrf(client, upstream):  # noqa: F811
     writes = (
         (BASE, {"name": "n", "product": "p"}),
         (f"{BASE}/{CID}/findings", {"finding_id": KEY}),
+        (f"{BASE}/{CID}/arenas", {"arena_id": "a1"}),
         (f"{BASE}/{CID}/findings/{KEY}/disclosure", {"state": "reported"}),
         (f"{BASE}/{CID}/findings/{KEY}/bundles", {"include_poc": False}))
     for path, body in writes:  # no session
@@ -58,10 +59,11 @@ def test_writes_require_session_and_csrf(client, upstream):  # noqa: F811
     assert upstream.calls == [
         ("POST", "http://orch/research/campaigns", None, writes[0][1]),
         ("POST", f"http://orch/research/campaigns/{CID}/findings", None, writes[1][1]),
+        ("POST", f"http://orch/research/campaigns/{CID}/arenas", None, writes[2][1]),
         ("POST", f"http://orch/research/campaigns/{CID}/findings/{KEY}/disclosure", None,
-         writes[2][1]),
+         writes[3][1]),
         ("POST", f"http://orch/research/campaigns/{CID}/findings/{KEY}/bundles", None,
-         writes[3][1])]
+         writes[4][1])]
 
 
 def test_reads_forward_only_known_parameters(client, upstream):  # noqa: F811

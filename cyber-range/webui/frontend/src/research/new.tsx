@@ -3,6 +3,7 @@ import { useRef, useState } from "react";
 import { postForm, postJson } from "../api";
 import type { ResearchPreview } from "../types";
 import { Panel, Empty, PageHead, BackLink, DisabledReason } from "../ui";
+import { CampaignSelect } from "./campaign-arenas";
 import { SegmentMap } from "../topology/SegmentMap";
 
 type Step = 1 | 2 | 3;
@@ -114,6 +115,7 @@ export function NewResearch() {
       authorization_confirmed: fields.has("authorization_confirmed"),
       scope_note: String(fields.get("scope_note") || "").trim(),
       engagement_purpose: "research",
+      campaign_id: String(fields.get("campaign_id") || "") || undefined,
       participant_mode: String(fields.get("participant_mode") || "operator"),
       engagement_time_box_seconds: Number(
         fields.get("engagement_time_box_seconds") || 3600,
@@ -424,6 +426,7 @@ export function NewResearch() {
             ref={groups[1]}
             hidden={stepped && step !== 2}
           >
+            <CampaignSelect />
             <label>
               Participant
               <select name="participant_mode">

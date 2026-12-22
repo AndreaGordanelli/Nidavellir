@@ -214,3 +214,63 @@ def test_racing_probes_never_overspend_a_hypothesis_budget(monkeypatch):
     assert {r.json()["detail"]["code"] for r in refused} == {"probe_budget_exhausted"}
     (view,) = agent.get(f"/arenas/{arena}/hypotheses").json()["hypotheses"]
     assert view["id"] == hid and view["probes_used"] == 2
+
+
+def test_two_arenas_of_a_campaign_share_one_probe_budget(monkeypatch):
+    """RE-01: the lock is the campaign's, so probes from different arenas serialise."""
+    import research_integrity
+    from tests.research_support import bind, client, contract, research_mode
+
+    operator, agent = client("operator"), client("agent")
+    campaign = operator.post("/research/campaigns", json={
+        "name": "race", "product": "race"}).json()["campaign_id"]
+    arenas = [_arena(), _arena()]
+    for arena in arenas:
+        bind(operator, arena, agent)
+        assert operator.post(f"/research/campaigns/{campaign}/arenas",
+                             json={"arena_id": arena}).status_code == 200
+    research_mode(operator, arenas[0])
+    hid = agent.post(f"/arenas/{arenas[0]}/hypotheses",
+                     json=contract(probe_budget=3)).json()["id"]
+    monkeypatch.setattr(research_integrity, "require_probe_allowed",
+                        _slow(research_integrity.require_probe_allowed))
+    barrier = Barrier(WORKERS)
+
+    def probe(index):
+        barrier.wait(5)
+        return agent.post(f"/arenas/{arenas[index % 2]}/exec",
+                          json={"node": "victim", "command": "id", "hypothesis_id": hid})
+
+    with ThreadPoolExecutor(max_workers=WORKERS) as pool:
+        codes = [r.status_code for r in pool.map(probe, range(WORKERS))]
+    assert sorted(codes) == [200] * 3 + [429] * (WORKERS - 3)
+
+
+def test_a_finding_reported_while_its_arena_joins_is_not_left_behind(monkeypatch):
+    """RE-01: a report and a join of the same arena wait for each other."""
+    import research_scope
+    from tests.research_support import client
+
+    operator = client("operator")
+    campaign = operator.post("/research/campaigns", json={
+        "name": "join race", "product": "race"}).json()["campaign_id"]
+    arena = _arena()
+    monkeypatch.setattr(research_scope, "lineage", _slow(research_scope.lineage))
+    barrier = Barrier(2)
+
+    def report():
+        barrier.wait(5)
+        return operator.post(f"/arenas/{arena}/findings/manual", json={
+            "title": "t", "severity": "low", "cwe": "CWE-79", "node": "victim",
+            "root_cause": {"invariant": "i", "owner_lifetime": "o", "source": "s", "sink": "k",
+                           "missing_check": "m", "oracle": "x"}})
+
+    def join():
+        barrier.wait(5)
+        return operator.post(f"/research/campaigns/{campaign}/arenas", json={"arena_id": arena})
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        reported, joined = pool.submit(report), pool.submit(join)
+    assert (reported.result().status_code, joined.result().status_code) == (200, 200)
+    (finding,) = _db().campaign_findings(campaign)
+    assert finding["finding_id"] == reported.result().json()["finding_id"]

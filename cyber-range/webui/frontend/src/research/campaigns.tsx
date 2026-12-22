@@ -19,6 +19,11 @@ import {
   useWorkspaceData,
   DisabledReason,
 } from "../ui";
+import {
+  CampaignArenas,
+  CampaignHypotheses,
+  UnassignedArenas,
+} from "./campaign-arenas";
 import "./source-review.css";
 import "./campaigns.css";
 
@@ -27,6 +32,8 @@ export const CAMPAIGN_API = "/api/console/research/campaigns";
 // Shown on every campaign view. Operator state and evidence are never merged.
 const CAPTION =
   "Disclosure state is operator judgment; the outcome column is what the recorded evidence shows.";
+
+const OPEN_POINTS_SHOWN = 5;
 
 const STATES: DisclosureState[] = [
   "internal",
@@ -195,7 +202,7 @@ export function Campaigns() {
       <PageHead
         overline="WORKSPACE / RESEARCH / CAMPAIGNS"
         title="Campaigns"
-        subtitle="Findings on one product, traced across versions and tracked to disclosure."
+        subtitle="The research on one product: its arenas, hypotheses and findings, tracked to disclosure."
         action={
           <button
             type="button"
@@ -238,6 +245,9 @@ export function Campaigns() {
                     <small>{item.product}</small>
                   </span>
                   <span>
+                    {item.arenas} {item.arenas === 1 ? "arena" : "arenas"} ·{" "}
+                    {item.hypotheses}{" "}
+                    {item.hypotheses === 1 ? "hypothesis" : "hypotheses"} ·{" "}
                     {item.finding_groups} finding{" "}
                     {item.finding_groups === 1 ? "group" : "groups"}
                   </span>
@@ -251,7 +261,7 @@ export function Campaigns() {
         ) : (
           <Empty
             title="No campaigns"
-            detail="Create a campaign, then add a finding to trace it across versions."
+            detail="Create a campaign, then launch arenas in it. Their research stays with the campaign."
           />
         )}
         <div className="http-pagination">
@@ -269,6 +279,7 @@ export function Campaigns() {
           )}
         </div>
       </Panel>
+      <UnassignedArenas />
     </>
   );
 }
@@ -712,6 +723,23 @@ export function Campaign({ id }: { id: string }) {
                   ))}
                 </dd>
               </div>
+              <div>
+                <dt>Research</dt>
+                <dd>
+                  {summary.research.status === "shelved"
+                    ? "Shelved as saturated"
+                    : "Active"}
+                  {summary.research.research_mode &&
+                    " · agents must cite a hypothesis"}
+                  <small>
+                    {summary.research.sweep_count} sweeps ·{" "}
+                    {summary.research.coverage.reviewed} of{" "}
+                    {summary.research.coverage.planned} planned surfaces
+                    reviewed
+                    {summary.lineage && ` · lineage ${summary.lineage}`}
+                  </small>
+                </dd>
+              </div>
               {summary.note && (
                 <div>
                   <dt>Note</dt>
@@ -727,14 +755,28 @@ export function Campaign({ id }: { id: string }) {
                   ? "Open points in this campaign"
                   : "Limits of this campaign"}
               </strong>
-              <ul>
-                {[...reasons, standing].map((reason) => (
-                  <li key={reason}>{reason}</li>
-                ))}
-              </ul>
+              {reasons.length > OPEN_POINTS_SHOWN ? (
+                <details>
+                  <summary>{reasons.length} open points</summary>
+                  <ul>
+                    {reasons.map((reason) => (
+                      <li key={reason}>{reason}</li>
+                    ))}
+                  </ul>
+                </details>
+              ) : (
+                <ul>
+                  {reasons.map((reason) => (
+                    <li key={reason}>{reason}</li>
+                  ))}
+                </ul>
+              )}
+              <p>{standing}</p>
             </div>
           </Panel>
-          <Panel eyebrow="02 / FINDINGS" title="Finding groups">
+          <CampaignArenas summary={summary} onChanged={setOverride} />
+          <CampaignHypotheses campaignId={summary.campaign_id} />
+          <Panel eyebrow="04 / FINDINGS" title="Finding groups">
             {summary.findings.length ? (
               <div className="source-review-scroll">
                 <table className="source-review-table campaign-findings">
@@ -805,7 +847,7 @@ export function Campaign({ id }: { id: string }) {
             ) : (
               <Empty
                 title="No finding groups"
-                detail="Add a finding id below. Its linked variants come with it."
+                detail="Findings from this campaign's arenas appear here. You can also add one by id."
               />
             )}
             <AddFinding

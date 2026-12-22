@@ -106,9 +106,11 @@ def dedup_lookup(ctx: GatewayContext, arena_id: str, root_cause: dict) -> dict:
     return result
 
 
-def list_hypotheses(ctx: GatewayContext, arena_id: str) -> dict:
+def list_hypotheses(ctx: GatewayContext, arena_id: str, status: str | None = None,
+                    before: int | None = None) -> dict:
     _guard(ctx, "list_hypotheses")
-    result = ctx.client.list_hypotheses(ctx.session.api_key, arena_id)
+    result = ctx.client.list_hypotheses(ctx.session.api_key, arena_id, status=status,
+                                        before=before)
     _trace(ctx, "list_hypotheses", {}, ok=True, arena_id=arena_id)
     return result
 
