@@ -37,7 +37,7 @@ First delivery, in this order: RE-01, RE-02, RE-03, RE-06, then RE-11 with the R
 
 **Human and agent on the same line**
 - [x] **RE-06 — Direction channel** from operator to a working agent. **Depends:** RE-01.
-- [ ] **RE-07 — Campaign page.** **Depends:** RE-02, RE-06; its code area needs RE-04.
+- [x] **RE-07 — Campaign page.** **Depends:** RE-02, RE-06; its code area needs RE-04.
 - [ ] **RE-08 — Hypothesis page and decision queue.** **Depends:** RE-02.
 - [ ] **RE-09 — Arena life and rechecks.** Closes RV-9, PLAT-R7 and PLAT-R8. **Depends:** RE-01.
 

@@ -61,7 +61,7 @@ export type Board = {
 
 const DISMISSED_KEY = "nidavellir-board-dismissed";
 
-function parse(value: string | null | undefined) {
+export function parse(value: string | null | undefined) {
   if (!value) return 0;
   const iso = value.includes("T") ? value : value.replace(" ", "T");
   const at = Date.parse(/[zZ]|[+-]\d\d:\d\d$/.test(iso) ? iso : `${iso}Z`);

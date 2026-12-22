@@ -120,7 +120,10 @@ def remember(session, campaign_id: str, *, author: str, author_kind: str, kind: 
     digest = _digest(kind, title, body, source_file)
     same = session.scalar(select(Knowledge).where(
         Knowledge.campaign_id == campaign_id, Knowledge.digest == digest))
-    if same is not None:
+    if same is not None and same.id == replaces and same.state in LIVE:
+        # The same words again, checked against the code as it is now.
+        digest = hashlib.sha256(f"{digest} {replaces}".encode()).hexdigest()
+    elif same is not None:
         if same.state == "rejected":
             raise KnowledgeRefused("rejected", f"an operator rejected this entry: "
                                    f"{same.review_note or 'no reason given'}", 409,
@@ -223,8 +226,8 @@ def _score(wanted: list[str], text_: str) -> int:
 
 
 def search(session, campaign_id: str, query: str = "", *, kind: str | None = None,
-           state: str | None = None, stale: bool = False, offset: int = 0,
-           limit: int = PAGE) -> dict:
+           state: str | None = None, stale: bool = False, origin: str | None = None,
+           offset: int = 0, limit: int = PAGE) -> dict:
     """Entries, hypotheses and findings with any of the words; most words first, then
     newest. Without a query, everything of the kind."""
     wanted = list(dict.fromkeys(words(query)))[:12]
@@ -234,6 +237,8 @@ def search(session, campaign_id: str, query: str = "", *, kind: str | None = Non
                                        Knowledge.state.in_([state] if state else LIVE))
         if kind:
             stmt = stmt.where(Knowledge.kind == kind)
+        if origin:
+            stmt = stmt.where(Knowledge.author_kind == origin)
         if stale:
             stmt = stmt.where(select(KnowledgeCite.knowledge_id).where(
                 KnowledgeCite.knowledge_id == Knowledge.id, KnowledgeCite.stale == 1).exists())

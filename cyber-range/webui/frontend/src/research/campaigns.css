@@ -19,11 +19,6 @@
 .campaign-state-regressed {
   border-color: #b8504b;
 }
-.campaign-count {
-  display: inline-block;
-  margin: 0 10px 4px 0;
-  white-space: nowrap;
-}
 .campaign-identities {
   margin: 0 0 12px;
 }
@@ -60,23 +55,4 @@
   margin-top: 0;
   padding-top: 0;
   border-top: 0;
-}
-.campaign-findings td small,
-.campaign-findings th small {
-  display: block;
-}
-.campaign-filter {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 12px;
-}
-.campaign-hypotheses tbody th {
-  width: 55%;
-}
-.campaign-claim {
-  display: block;
-  font-weight: 500;
-  line-height: 1.45;
-  overflow-wrap: anywhere;
 }

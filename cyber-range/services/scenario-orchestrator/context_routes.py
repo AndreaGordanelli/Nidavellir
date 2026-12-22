@@ -160,12 +160,13 @@ def _resume(caller: _Caller, since: datetime | None) -> dict:
 
 
 def _search(caller: _Caller, q: str, kind: str | None, state: str | None, stale: bool,
-            offset: int) -> dict:
+            offset: int, origin: str | None = None) -> dict:
     if caller.agent and state == "rejected":
         raise HTTPException(status_code=403, detail="rejected entries are not given to agents")
     with db._session() as session:
         return {"campaign_id": caller.id, "note": knowledge.NOTE, **knowledge.search(
-            session, caller.id, q, kind=kind, state=state, stale=stale, offset=offset)}
+            session, caller.id, q, kind=kind, state=state, stale=stale, origin=origin,
+            offset=offset)}
 
 
 def _get(caller: _Caller, ref: str) -> dict:
@@ -259,9 +260,10 @@ def campaign_resume(campaign_id: str, since: datetime | None = None,
 @router.get("/research/campaigns/{campaign_id}/context")
 def campaign_search(campaign_id: str, q: str = Query(default="", max_length=300),
                     kind: Kind | None = None, state: State | None = None, stale: bool = False,
+                    origin: Literal["agent", "human", "import"] | None = None,
                     offset: int = Query(default=0, ge=0, le=1_000_000),
                     principal: Principal = Depends(require_principal)):
-    return _search(_by_campaign(campaign_id, principal), q, kind, state, stale, offset)
+    return _search(_by_campaign(campaign_id, principal), q, kind, state, stale, offset, origin)
 
 
 @router.get("/research/campaigns/{campaign_id}/context/{ref}")

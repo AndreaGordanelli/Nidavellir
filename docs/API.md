@@ -1948,12 +1948,14 @@ needs a researcher binding on a live arena of the campaign; a pause halts writes
 
 - `GET .../resume`: the packet, at most 6144 bytes. `since` replaces the last session.
 - `GET .../context?q=&kind=&state=&stale=&offset=`: entries, hypotheses and findings with any
-  of the words, 20 a page. Without `q`, everything of the kind, newest first.
+  of the words, 20 a page. Without `q`, everything of the kind, newest first. By campaign,
+  `origin` (`agent`, `human` or `import`) keeps entries of one kind of author.
 - `GET .../context/{ref}`: one record in full. `ref` is `knowledge:<id>`, `hypothesis:<id>`,
   `finding:<id>`, `message:<id>` or `step:<id>`.
 - `POST .../knowledge` with `{kind, title, text, cites?, steps?, hypothesis_id?, replaces?}`;
   `kind` is `fact`, `dead_end`, `decision` or `note`. A cite is
-  `{path, start?, end?, symbol?, source?, ref?}`. The same text again answers `created: false`.
+  `{path, start?, end?, symbol?, source?, ref?}`. The same text again answers `created: false`,
+  unless it `replaces` that very entry: it was then checked against the code as it is now.
 - `POST /research/campaigns/{id}/knowledge/{entry}/review` with `{state, note?}`, `confirmed`
   or `rejected`. Operators only.
 - `POST /research/campaigns/{id}/knowledge/import` with `{files: [{name, text}], source?, ref?,

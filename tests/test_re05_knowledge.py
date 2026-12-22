@@ -183,8 +183,14 @@ def test_entries_go_stale_when_the_cited_file_changes(sources, lab):  # noqa: F8
         before = projection.digest(session)
         projection.rebuild(session)
         assert projection.digest(session) == before
+    again = _know(operator, campaign, title="a", replaces=a["ref"],
+                  cites=[{"path": "a.py", "start": 2, "symbol": "two"}])  # still true
+    assert (again["created"], again["stale"], again["state"]) == (True, False, "confirmed")
+    assert [r["title"] for r in _search(agent, campaign, stale=True)["results"]] == ["d"]
+    assert _search(operator, campaign, state="claim", origin="agent")["total"] == 2
+    assert _search(operator, campaign, state="claim", origin="import")["total"] == 0
     _pin(operator, campaign, "app", old)  # back to the version they were written on
-    assert _search(agent, campaign, stale=True)["total"] == 0
+    assert [r["ref"] for r in _search(agent, campaign, stale=True)["results"]] == [again["ref"]]
 
 
 def test_claims_reviews_and_replacements(lab):  # noqa: F811

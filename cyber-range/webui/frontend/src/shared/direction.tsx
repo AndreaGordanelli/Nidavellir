@@ -22,6 +22,8 @@ export type DirectionRequest = {
   arena?: string;
   kind?: DirectionKind;
   hypothesis?: string | null;
+  /** The agent's question to answer. */
+  answer?: number;
   /** The operation the message is about: "send to agent" on a ledger row. */
   step?: ResearchStep;
 };
@@ -154,6 +156,14 @@ export function DirectionDrawer({
       .catch(() => undefined);
     return () => controller.abort();
   }, [api]);
+  // Once per opening: the thread is fetched again every few seconds.
+  const toAnswer = useRef(request.answer);
+  useEffect(() => {
+    const asked = thread?.messages.find((item) => item.id === toAnswer.current);
+    if (!asked) return;
+    toAnswer.current = undefined;
+    if (asked.state !== "done") setAnswering(asked);
+  }, [thread]);
   const scope = thread?.campaign_id || thread?.arena_id || "";
   useEffect(() => {
     if (scope && !request.hypothesis && !request.step)

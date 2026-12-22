@@ -640,9 +640,17 @@ export type HypothesisView = {
   tested_by: string | null;
   tested_at: string | null;
   contract: Record<string, unknown>;
+  /** The work done for it; campaign pages only (RE-07). */
+  state?: "open" | "testing" | "decided";
+  workers?: { name: string }[];
+  last_step?: ResearchStep | null;
+  files?: string[];
+  more_files?: number;
 };
 export type HypothesisPage = {
   counts: { open: number; tested: number };
+  states?: { open: number; testing: number; decided: number };
+  owners?: string[];
   hypotheses: HypothesisView[];
   next_before: number | null;
 };
@@ -862,4 +870,126 @@ export type FindingReport = {
   evidence_options: { digest: string; label: string; what: string }[];
   markdown: string;
   cve_request: string;
+};
+/** Something an agent, a note or an operator recorded in a campaign (RE-05). */
+export type KnowledgeEntry = {
+  ref: string;
+  kind: "fact" | "dead_end" | "decision" | "note";
+  state: "claim" | "confirmed" | "rejected" | "replaced";
+  title: string;
+  text: string;
+  shortened: boolean;
+  by: string;
+  origin: "agent" | "human" | "import";
+  at: string;
+  source_file: string | null;
+  source_heading: string | null;
+  cites: {
+    source: string;
+    path: string;
+    commit: string;
+    start: number | null;
+    end: number | null;
+    symbol: string | null;
+    stale: boolean;
+  }[];
+  steps: number[];
+  stale: boolean;
+  hypothesis_id?: string | null;
+};
+export type WaitingItem = {
+  kind:
+    | "question"
+    | "budget"
+    | "verify"
+    | "disclose"
+    | "draft"
+    | "claims"
+    | "imported"
+    | "stale"
+    | "no_focus"
+    | "no_source"
+    | "no_arena";
+  ref: string | null;
+  text: string | null;
+  by: string | null;
+  at: string | null;
+  arena_id: string | null;
+  count: number;
+};
+export type ReportDraft = {
+  draft_id: string;
+  arena_id: string;
+  by: string;
+  saved_at: string;
+  title: string | null;
+  fields: Record<string, unknown>;
+};
+/** Where a campaign stands and what waits for the operator (RE-07). */
+export type CampaignOverview = {
+  campaign: {
+    campaign_id: string;
+    name: string;
+    product: string;
+    note: string | null;
+    created_at: string;
+    actor: string;
+  };
+  since: string;
+  now: {
+    working: {
+      arena_id: string;
+      name: string | null;
+      status: string;
+      expires_at: string | null;
+      agents: {
+        name: string;
+        paused: boolean;
+        stance: string | null;
+        last_step: ResearchStep | null;
+      }[];
+    }[];
+    waiting: WaitingItem[];
+  };
+  changed: {
+    what: string;
+    ref?: string;
+    text?: string;
+    by?: string;
+    at: string;
+  }[];
+  changed_counts: Record<string, number>;
+  more_changes: number;
+  direction: {
+    id: number;
+    kind: string;
+    text: string;
+    state: DirectionState;
+    hypothesis_id: string | null;
+    arena_id: string | null;
+    at: string;
+  }[];
+  hypotheses: { open: number; testing: number; decided: number };
+  findings: {
+    finding_id: string;
+    arena_id: string;
+    research_key: string;
+    title: string;
+    severity: string | null;
+    cwe: string | null;
+    by: string;
+    reported_at: string;
+    verdict: string | null;
+    verified: boolean;
+    disclosure: DisclosureState;
+    needs: string[];
+    next: string | null;
+  }[];
+  drafts: ReportDraft[];
+  ended: {
+    arena_id: string;
+    name: string | null;
+    status: string | null;
+    ended_at: string | null;
+  }[];
 };

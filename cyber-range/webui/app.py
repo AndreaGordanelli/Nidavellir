@@ -2002,7 +2002,7 @@ def console_campaign_state(campaign_id, view):
     if not _CAMPAIGN_ID.fullmatch(campaign_id):
         return _review_unknown("campaign")
     return _campaign_proxy("GET", f"{_CAMPAIGN_API}/{campaign_id}/{view}", params={
-        key: request.args[key] for key in ("since", "q", "kind", "state", "stale", "offset")
+        key: request.args[key] for key in ("since", "q", "kind", "state", "stale", "origin", "offset")
         if key in request.args})
 
 
