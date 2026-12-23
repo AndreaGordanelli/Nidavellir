@@ -14,6 +14,7 @@ import bindings
 import deploy_progress
 import lifecycle_manifest
 import monitor
+import notifications
 import research_session
 import setup_phase
 from database import Database
@@ -899,6 +900,23 @@ def reclaim_orphan(lab_id, actor="operator"):
     return result
 
 
+@app.task(name="send_notification", bind=True, max_retries=5)
+def send_notification(self, arena_id: str, kind: str, count: int | None = None):
+    """Tell the operator's chat about one arena, without details (notifications.py)."""
+    url = notifications.webhook()
+    if url is None or not notifications.wanted(Database(), arena_id):
+        return
+    count = count or notifications.take_count(arena_id, kind)
+    try:
+        notifications.deliver(url, notifications.compose(arena_id, kind, count))
+    except notifications.NotificationError as exc:
+        if not exc.retry or self.request.retries >= self.max_retries:
+            logger.warning("[%s] %s notification dropped: %s", arena_id, kind, exc)
+            return
+        raise self.retry(args=(arena_id, kind, count), exc=exc,
+                         countdown=exc.after or 15 * 2 ** self.request.retries) from None
+
+
 @app.task(name="reap_labs")
 def reap_labs():
     """Lifecycle reaper (audit #9), ticked by Celery beat.
@@ -937,6 +955,10 @@ def reap_labs():
             logger.warning("[source-review:%s] capture lost; recorded as failed", session_id)
     except Exception:  # noqa: BLE001 - never block arena reaping
         logger.exception("source review capture expiry failed")
+    try:
+        notifications.warn_expiring(db, now)
+    except Exception:  # noqa: BLE001 - never block arena reaping
+        logger.exception("expiry notifications failed")
     stuck_before = now - timedelta(minutes=config.LAB_STUCK_MINUTES)
 
     candidates = db.find_reapable(now, stuck_before)

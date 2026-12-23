@@ -93,6 +93,7 @@ def install() -> None:
     if getattr(install, "done", False):
         return
     install.done = True
+    import notifications  # noqa: PLC0415
     from models import EvalTrial, Evaluation, Event, Span  # noqa: PLC0415
 
     @sa_event.listens_for(Session, "after_flush")
@@ -102,6 +103,9 @@ def install() -> None:
         for obj in session.new:
             if isinstance(obj, Event):
                 pending.append((obj.lab_id, "event", obj))
+                kind = notifications.kind_of(obj.type, obj.payload)
+                if kind:
+                    session.info.setdefault("nv_notify", []).append((obj.lab_id, kind))
             elif isinstance(obj, Span):
                 if obj.arena_id:
                     pending.append((obj.arena_id, "span", obj))
@@ -119,11 +123,13 @@ def install() -> None:
         touched = session.info.pop("nv_stream_evaluations", set())
         publish([(arena, kind, obj.id) for arena, kind, obj in pending
                  if getattr(obj, "id", None) is not None], touched)
+        notifications.announce(session.info.pop("nv_notify", []))
 
     @sa_event.listens_for(Session, "after_rollback")
     def _drop(session):
         session.info.pop("nv_stream", None)
         session.info.pop("nv_stream_evaluations", None)
+        session.info.pop("nv_notify", None)
 
 
 def parse_cursor(value: str | None) -> tuple[int, int] | None:

@@ -154,6 +154,34 @@ Key environment variables (see [`.env.example`](../.env.example)):
   `scripts/nv-trace-export.py <arena_id> -o trace.otlp.json`, writes the run as one
   OTLP trace for Jaeger, Tempo or Phoenix.
 
+## Chat notifications
+
+A message in Slack or Discord when an agent asks a question, when an agent reports a
+finding, and when an arena is about to end. Off by default, because it sends data outside
+the stack.
+
+1. Create an incoming webhook in Slack (`https://hooks.slack.com/services/…`) or Discord
+   (`https://discord.com/api/webhooks/…`). No other address is accepted.
+2. Put it in `.env` as `NIDAVELLIR_NOTIFY_WEBHOOK_URL`, and the address of your console as
+   `NIDAVELLIR_CONSOLE_URL` if messages should carry a link. Whoever has the webhook URL
+   can post to the channel, so keep it as you keep a password.
+3. Restart the stack, then send a test message:
+   `docker compose exec worker python -m notifications`.
+
+A message holds the arena ID, how many questions or findings there are, and the link. It
+never holds the question, the finding's title or severity, or anything from the target.
+Several of one kind within 15 seconds arrive as one message. Evaluation arenas and findings
+an operator records send nothing.
+
+`NIDAVELLIR_NOTIFY_EXPIRY_MINUTES` (default 30, 0 for never) sets how early the last
+message comes, for the lease or the arena's time budget, whichever ends first. The reaper
+checks every `REAPER_INTERVAL_SECONDS`, so the message can be that much later. An arena
+that is extended is announced again.
+
+Delivery is best effort: five more attempts while the service is unreachable or refuses for
+rate, then the message is dropped and the worker logs it. The worker connects directly
+and ignores proxy settings. The console stays the record.
+
 ## The console
 
 - **Home** — live engagements, findings awaiting a verdict, failed runs and
