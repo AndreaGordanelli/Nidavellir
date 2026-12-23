@@ -695,6 +695,12 @@ def favicon():
     return redirect(url_for("static", filename="anvil_logo.png"))
 
 
+def _same_text(given: str, expected: str) -> bool:
+    """Constant-time comparison. As bytes: compare_digest refuses text that is not ASCII."""
+    return hmac.compare_digest(given.encode("utf-8", "surrogatepass"),
+                               expected.encode("utf-8", "surrogatepass"))
+
+
 @app.route("/login", methods=["GET", "POST"])
 def login():
     if request.method == "POST":
@@ -705,7 +711,7 @@ def login():
             app.logger.warning("login throttled for %s", keys[0])
             flash("Too many failed sign-in attempts. Try again later.", "danger")
             return render_template("login.html"), 429
-        if hmac.compare_digest(username, WEBUI_USERNAME) and hmac.compare_digest(password, WEBUI_PASSWORD):
+        if _same_text(username, WEBUI_USERNAME) and _same_text(password, WEBUI_PASSWORD):
             session.permanent = True
             session["logged_in"] = True
             session["username"] = username

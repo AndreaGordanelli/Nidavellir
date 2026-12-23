@@ -50,6 +50,12 @@ def test_metrics_exposes_every_family_and_requires_authority(monkeypatch):
     assert anonymous.get("/metrics", headers={
         "Authorization": "Bearer scrape-token-for-tests"}).status_code == 200
     assert anonymous.get("/metrics", headers={"Authorization": "Bearer wrong"}).status_code == 401
+    # Bytes that are not ASCII are a wrong token, or a right one, and never an error.
+    assert anonymous.get("/metrics", headers={
+        "Authorization": "Bearer \u00e9".encode()}).status_code == 401
+    monkeypatch.setenv("NIDAVELLIR_METRICS_TOKEN", "scr\u00e0pe-token")
+    assert anonymous.get("/metrics", headers={
+        "Authorization": "Bearer scr\u00e0pe-token".encode()}).status_code == 200
 
 
 def test_request_ids_are_accepted_or_minted_returned_and_logged():
