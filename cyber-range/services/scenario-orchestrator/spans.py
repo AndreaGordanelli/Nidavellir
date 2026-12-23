@@ -34,9 +34,13 @@ _SENSITIVE_KEY = re.compile(
     re.IGNORECASE,
 )
 _BEARER = re.compile(r"(?i)\b(bearer|basic|token)\s+[A-Za-z0-9._~+/=-]{8,}")
-_JWT = re.compile(r"\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]*")
+# Both read untrusted text, so neither may rescan it: a token is looked for once per run
+# of its characters, and the blank before a header name does not span lines.
+_JWT = re.compile(
+    r"(?<![A-Za-z0-9_-])(?=[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{5,}\.)([A-Za-z0-9_-]*?)"
+    r"\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]*")
 _HEADER_LINE = re.compile(
-    r"(?im)^(\s*(?:set-)?cookie|\s*(?:proxy-)?authorization)(\s*:\s*).*$")
+    r"(?im)^([^\S\n]*(?:(?:set-)?cookie|(?:proxy-)?authorization))(\s*:\s*).*$")
 
 
 def trace_id_for(*, arena_id: str | None = None, trial_id: str | None = None) -> str:
@@ -82,7 +86,7 @@ def redact_preview(value) -> str | None:
         value = value.decode("utf-8", "replace")
     text = value if isinstance(value, str) else _canonical(_scrub(value))
     text = _HEADER_LINE.sub(lambda m: f"{m.group(1)}{m.group(2)}{MASK}", text)
-    text = _JWT.sub(MASK, text)
+    text = _JWT.sub(lambda m: f"{m.group(1)}{MASK}", text)
     text = _BEARER.sub(lambda m: f"{m.group(1)} {MASK}", text)
     text = redact(text)
     if len(text) > PREVIEW_LIMIT:

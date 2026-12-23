@@ -40,9 +40,13 @@ _SENSITIVE_KEY_RE = re.compile(_SENSITIVE_TOKENS, re.IGNORECASE)
 # key = value  /  "key": "value"  /  key: value  — the value run stops at the
 # usual delimiters so only the secret is masked, not the rest of the line. An
 # optional closing quote after the key handles JSON-style `"password": "x"`.
+# The text is untrusted (a target's answer, an agent's command), so the work must stay
+# proportional to its length: a key is tried once, from its first character, and the
+# lookahead finds the token in it before the key is read.
 _KV_RE = re.compile(
     r"""(?ix)
-    ( [\w.\-]* """ + _SENSITIVE_TOKENS + r""" [\w.\-]* )   # 1: key (may contain the token)
+    (?<![\w.\-]) (?= [\w.\-]*? """ + _SENSITIVE_TOKENS + r""" )
+    ( [\w.\-]+ )                                         # 1: key, which contains the token
     ( ["']? \s* [=:] \s* )                                 # 2: optional close-quote + separator
     ( "[^"]*" | '[^']*' | [^\s,;}'"]+ )                    # 3: value
     """,
