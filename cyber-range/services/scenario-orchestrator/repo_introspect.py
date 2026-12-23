@@ -108,7 +108,7 @@ def _load_json(text: str) -> dict:
     try:
         obj = json.loads(text)
         return obj if isinstance(obj, dict) else {}
-    except (ValueError, TypeError):
+    except (ValueError, TypeError, RecursionError):  # RecursionError: nested too deep
         return {}
 
 
@@ -150,10 +150,10 @@ def _compose_ports(text: str) -> list[int]:
     except Exception:  # noqa: BLE001 — arbitrary repo content; never trust it to parse
         doc = None
     if isinstance(doc, dict):
-        for svc in (doc.get("services") or {}).values():
-            if not isinstance(svc, dict):
-                continue
-            for entry in svc.get("ports") or []:
+        services = doc.get("services")
+        for svc in services.values() if isinstance(services, dict) else ():
+            entries = svc.get("ports") if isinstance(svc, dict) else None
+            for entry in entries if isinstance(entries, list) else ():
                 # "8080:80", "80", {target: 80, published: 8080}, "127.0.0.1:8080:80"
                 if isinstance(entry, dict):
                     p = _clip_port(entry.get("target"))
@@ -341,14 +341,17 @@ def _runtime_from_pins(files: dict[str, str]) -> dict | None:
     """Base runtime from a version-pin file or a manifest declaration (specific
     signals only; the generic {kind: language} last resort is applied by the
     caller so it never masks these)."""
-    if ".python-version" in files:
-        return {"kind": "python", "version": files[".python-version"].strip().splitlines()[0]}
+    def pin(name):
+        return (files.get(name, "").strip().splitlines() or [""])[0]
+
+    if pin(".python-version"):
+        return {"kind": "python", "version": pin(".python-version")}
     if "runtime.txt" in files and files["runtime.txt"].strip().lower().startswith("python"):
         return {"kind": "python", "version": files["runtime.txt"].strip().split("-")[-1]}
-    if ".nvmrc" in files:
-        return {"kind": "node", "version": files[".nvmrc"].strip().lstrip("v").splitlines()[0]}
-    if ".ruby-version" in files:
-        return {"kind": "ruby", "version": files[".ruby-version"].strip().splitlines()[0]}
+    if pin(".nvmrc").lstrip("v"):
+        return {"kind": "node", "version": pin(".nvmrc").lstrip("v")}
+    if pin(".ruby-version"):
+        return {"kind": "ruby", "version": pin(".ruby-version")}
     if "go.mod" in files:
         m = re.search(r"(?m)^go\s+([\d.]+)", files["go.mod"])
         if m:
