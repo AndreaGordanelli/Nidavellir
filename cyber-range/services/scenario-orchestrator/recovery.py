@@ -21,7 +21,7 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
 from cryptography.exceptions import InvalidTag
-from sqlalchemy import DateTime, create_engine, inspect, select
+from sqlalchemy import DateTime, create_engine, func, inspect, select
 
 from database import database_url
 from models import Base
@@ -402,6 +402,11 @@ def _archive(archive, stage):
         return manifest, rows["tables"], json.loads(secrets)
 
 
+# Tables that `python -m migrate` fills in an empty database. Their rows are
+# replaced by the bundle's; a row in any other table means the database is in use.
+SEEDED = frozenset({"budget_gates", "projection_state"})
+
+
 def restore(source, root, passphrase, *, url=None):
     """Validate fully, then install into an empty destination and database."""
     root = Path(root).resolve()
@@ -447,7 +452,7 @@ def restore(source, root, passphrase, *, url=None):
                             if existing and not (len(existing) == 1 and existing[0]["scope"] == "system"
                                                  and existing[0]["state"] == "open"):
                                 raise RecoveryError("destination database is not empty")
-                        elif conn.execute(select(table).limit(1)).first():
+                        elif name not in SEEDED and conn.execute(select(table).limit(1)).first():
                             raise RecoveryError("destination database is not empty")
                     for dirname in ROOTS:
                         staged = stage / dirname
@@ -469,7 +474,7 @@ def restore(source, root, passphrase, *, url=None):
                     config_file.write_text("SECRETS_ENCRYPTION_KEY=" + (key or "") + "\n")
                     config_file.chmod(0o600)
                     for name, table in Base.metadata.tables.items():
-                        if name == "budget_gates":
+                        if name in SEEDED:
                             conn.execute(table.delete())
                         converted = []
                         for row in rows[name]:
@@ -479,11 +484,14 @@ def restore(source, root, passphrase, *, url=None):
                         if converted:
                             conn.execute(table.insert(), converted)
                     if engine.dialect.name == "postgresql":
-                        # Explicit audit IDs do not advance PostgreSQL's SERIAL sequence.
-                        conn.exec_driver_sql(
-                            "SELECT setval(pg_get_serial_sequence('events', 'id'), "
-                            "GREATEST(COALESCE(MAX(id), 0), 1), MAX(id) IS NOT NULL) FROM events"
-                        )
+                        # Rows inserted with their IDs do not advance PostgreSQL's sequences.
+                        for name, table in Base.metadata.tables.items():
+                            column = table.autoincrement_column
+                            if column is not None:
+                                last = func.max(column)
+                                conn.execute(select(func.setval(
+                                    func.pg_get_serial_sequence(name, column.name),
+                                    func.coalesce(last, 1), last.is_not(None))))
             except Exception:
                 for target in installed:
                     target.unlink(missing_ok=True)
