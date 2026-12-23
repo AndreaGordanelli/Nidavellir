@@ -6,6 +6,7 @@ import uuid
 import pytest
 from sqlalchemy.orm import Session
 
+import code_workspace
 import projection
 from database import Database
 from tests.research_support import active_arena, bind, client, contract
@@ -196,6 +197,22 @@ def test_odd_files_pages_and_several_sources(sources, lab):
     assert _ask(agent, arena, "read", source="other")["source"] == "other"
     left = operator.post(f"/research/campaigns/{campaign}/sources/other/unpin").json()
     assert [s["name"] for s in left["sources"]] == ["app"]
+
+
+def test_search_survives_a_line_feed_in_a_file_name(sources, lab):
+    operator, agent, arena, campaign = lab
+    sources("app", {"a.txt": "needle\n", "odd\nname.txt": "x\nneedle: 2\n", "z.txt": "needle\n"})
+    _pin(operator, campaign, "app")
+    found = _ask(agent, arena, "search", query="needle")
+    assert found["total"] == 3
+    assert [(m["path"], m["line"], m["text"]) for m in found["matches"]] == [
+        ("a.txt", 1, "needle"), ("odd\nname.txt", 2, "needle: 2"), ("z.txt", 1, "needle")]
+
+
+def test_a_match_cut_short_is_dropped():
+    whole = b"c:a\nb\x001\x00text\n"
+    for cut in range(len(whole)):
+        assert code_workspace._grep_lines(whole + whole[:cut]) == [(b"c:a\nb", b"1", b"text")]
 
 
 def test_the_rule_pack_is_optional(sources, lab):

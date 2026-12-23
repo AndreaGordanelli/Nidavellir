@@ -292,6 +292,20 @@ def read(row: CampaignSource, path: str | None, *, start: int = 1, lines: int = 
             "truncated": truncated, "text": "\n".join(chosen)}
 
 
+def _grep_lines(raw: bytes) -> list[tuple[bytes, bytes, bytes]]:
+    """(name, line number, text) of each match in ``git grep -n -z`` output. A name may
+    contain a line feed, so a match is read field by field. One cut short is dropped."""
+    found, start = [], 0
+    while (name := raw.find(b"\0", start)) >= 0:
+        number = raw.find(b"\0", name + 1)
+        end = raw.find(b"\n", number + 1) if number >= 0 else -1
+        if end < 0:
+            break
+        found.append((raw[start:name], raw[name + 1:number], raw[number + 1:end]))
+        start = end + 1
+    return found
+
+
 def search(row: CampaignSource, query: str, *, regex: bool = False, ignore_case: bool = False,
            paths: list[str] | None = None, offset: int = 0, ref: str | None = None) -> dict:
     """Lines containing ``query``, as text unless ``regex`` (POSIX extended)."""
@@ -302,10 +316,9 @@ def search(row: CampaignSource, query: str, *, regex: bool = False, ignore_case:
         repo, "grep", "-n", "-z", "-I", "--no-color", "-E" if regex else "-F",
         *(["-i"] if ignore_case else []), "-e", query, commit, "--", *_scope(paths),
         ok_codes=(0, 1), max_bytes=MAX_SEARCH_BYTES)
-    found = raw.split(b"\n")[:-1]  # a cut last line has no end, so it is dropped too
+    found = _grep_lines(raw)
     matches = []
-    for line in found[offset:offset + PAGE]:
-        name, number, text = line.split(b"\0", 2)
+    for name, number, text in found[offset:offset + PAGE]:
         matches.append({"path": _clean(name).partition(":")[2], "line": int(number),
                         "text": _short(_clean(text).strip())})
     after = offset + len(matches)
