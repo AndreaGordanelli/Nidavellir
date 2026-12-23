@@ -22,7 +22,7 @@ from timeutil import db_now
 from pathlib import Path
 from threading import Lock
 
-from sqlalchemy import create_engine, delete, func, or_, select, text, update
+from sqlalchemy import create_engine, delete, event as sa_event, func, or_, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import sessionmaker
 
@@ -127,6 +127,23 @@ def _read_outputs(stored):
     return plaintext if plaintext is not None else "{}"
 
 
+def _without_nul(value):
+    """Bound parameters with each NUL shown as U+FFFD."""
+    if isinstance(value, str):
+        return value.replace("\x00", "\ufffd") if "\x00" in value else value
+    if isinstance(value, dict):
+        return {key: _without_nul(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return type(value)(_without_nul(item) for item in value)
+    return value
+
+
+def _replace_nul(_conn, _cursor, statement, parameters, _context, _executemany):
+    """PostgreSQL text cannot hold a NUL, and binary output from a target or an agent
+    has them. Columns that hold JSON keep it: there it is escaped."""
+    return statement, _without_nul(parameters)
+
+
 class Database:
     _instance = None
     _lock = Lock()
@@ -154,6 +171,8 @@ class Database:
             # The API serves requests from multiple threads over one engine
             connect_args["check_same_thread"] = False
         self._engine = create_engine(url, connect_args=connect_args)
+        if self._engine.dialect.name == "postgresql":
+            sa_event.listen(self._engine, "before_cursor_execute", _replace_nul, retval=True)
         self._session = sessionmaker(bind=self._engine, expire_on_commit=False)
         streams.install()  # OBS-04: publish event/span inserts after commit
         # FR-01 (B10, U4): `create_all` only creates missing tables, never missing

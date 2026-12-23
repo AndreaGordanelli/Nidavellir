@@ -2,6 +2,8 @@
 FastAPI REST Layer - Production Architecture (Redis/Celery)
 """
 from fastapi import Body, Depends, FastAPI, File, HTTPException, Query, Request, UploadFile, WebSocket
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 from slowapi import _rate_limit_exceeded_handler
@@ -148,6 +150,13 @@ ensure_bootstrap_key(db)
 
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
+
+
+@app.exception_handler(RequestValidationError)
+async def invalid_request_handler(_request: Request, exc: RequestValidationError):
+    """FastAPI's own answer, escaped: it repeats the input, which may not be valid Unicode."""
+    return Response(content=json.dumps({"detail": jsonable_encoder(exc.errors())}),
+                    status_code=422, media_type="application/json")
 
 
 @app.exception_handler(StopDenied)
@@ -496,23 +505,28 @@ def _parse_scenario_spec(spec) -> dict:
     """Coerce an imported spec (a JSON object, or a YAML/JSON document string)
     into a dict — 422 on anything else. YAML is a superset of JSON, so one
     parser handles both text forms."""
-    if isinstance(spec, dict):
-        return spec
     if isinstance(spec, str):
         try:
-            parsed = yaml.safe_load(spec)
+            spec = yaml.safe_load(spec)
         except yaml.YAMLError as e:
             raise HTTPException(
                 status_code=422, detail=f"could not parse spec: {e}"
             ) from e
-        if not isinstance(parsed, dict):
+        if not isinstance(spec, dict):
             raise HTTPException(
                 status_code=422, detail="spec must be a YAML/JSON object"
             )
-        return parsed
-    raise HTTPException(
-        status_code=422, detail="spec must be an object or a YAML/JSON string"
-    )
+    if not isinstance(spec, dict):
+        raise HTTPException(
+            status_code=422, detail="spec must be an object or a YAML/JSON string"
+        )
+    try:  # an escaped lone surrogate parses, but no response can carry it
+        json.dumps(spec, ensure_ascii=False, default=str).encode()
+    except UnicodeEncodeError as e:
+        raise HTTPException(status_code=422, detail="spec is not valid Unicode text") from e
+    except (TypeError, ValueError):
+        pass  # keys JSON cannot hold: the spec's own validation answers
+    return spec
 
 
 def _derive_scenario_id(raw: dict) -> str:
