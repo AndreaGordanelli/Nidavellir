@@ -215,7 +215,9 @@ def metrics(request: Request):
 
     token = os.getenv("NIDAVELLIR_METRICS_TOKEN", "")
     bearer = request.headers.get("Authorization", "")
-    allowed = bool(token) and hmac.compare_digest(bearer, f"Bearer {token}")
+    # As bytes: compare_digest refuses text that is not ASCII. Headers arrive as Latin-1.
+    allowed = bool(token) and hmac.compare_digest(
+        bearer.encode("latin-1"), f"Bearer {token}".encode())
     if not allowed:
         from auth import hash_api_key  # noqa: PLC0415
 

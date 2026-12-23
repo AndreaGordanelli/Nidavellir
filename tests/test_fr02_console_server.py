@@ -50,6 +50,18 @@ def test_throttle_is_per_username_across_sources(client):
     assert r.status_code == 429
 
 
+def test_failures_with_a_non_ascii_username_are_counted(client):
+    for _ in range(webui_module.LOGIN_MAX_FAILURES):
+        assert _attempt(client, "x", username="\u00e9").status_code == 200
+    assert _attempt(client, "x", username="\u00e9").status_code == 429
+
+
+def test_a_non_ascii_password_signs_in(client, monkeypatch):
+    monkeypatch.setattr(webui_module, "WEBUI_PASSWORD", "p\u00e0ssword")
+    assert _attempt(client, "password").status_code == 200
+    assert _attempt(client, "p\u00e0ssword").status_code == 302
+
+
 def test_failures_expire_after_the_window(client, monkeypatch):
     now = [1000.0]
     monkeypatch.setattr(webui_module.time, "time", lambda: now[0])
