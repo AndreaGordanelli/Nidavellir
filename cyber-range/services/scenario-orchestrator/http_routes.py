@@ -17,6 +17,7 @@ import config
 import directions
 import http_accounts
 import http_comparisons
+import http_har
 import http_transactions
 import research_steps
 from access import require_binding, require_operator
@@ -86,6 +87,21 @@ def list_http_routes(instance_id: str, filters: StepFilters = Depends(),
     arena_record(instance_id)
     require_binding(principal, instance_id, bindings.CAP_EXEC)
     return research_steps.routes(filters.within(arena_id=instance_id))
+
+
+HAR_MAX_ENTRIES = 500
+
+
+@router.get("/arenas/{instance_id}/http/har")
+@limiter.limit(RATE_LIMIT_EXEC)
+def export_http_har(request: Request, instance_id: str, filters: StepFilters = Depends(),
+                    principal: Principal = Depends(require_principal)):
+    """The newest matching requests that got an answer, as a HAR file without credentials."""
+    require_operator(principal)
+    arena_record(instance_id)
+    page = research_steps.page({**filters.within(arena_id=instance_id), "tool": "http"},
+                               limit=HAR_MAX_ENTRIES)
+    return http_har.build(instance_id, page["steps"][::-1], total=page["total"])
 
 
 class HttpAccountRequest(BaseModel):

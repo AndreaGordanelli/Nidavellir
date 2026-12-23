@@ -54,6 +54,18 @@
   margin: 0;
   font-size: var(--t-title);
 }
+.tool-export {
+  display: flex;
+  gap: var(--s2);
+  margin: 0;
+  padding: var(--s2) var(--s4) 0;
+}
+.tool-export a {
+  text-decoration: underline;
+}
+.tool-export span {
+  color: var(--muted);
+}
 .segmented {
   display: flex;
   border: 1px solid var(--line);

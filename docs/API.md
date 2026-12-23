@@ -1905,6 +1905,13 @@ and result. Filters: `actor`, `actor_kind`, `hypothesis_id`, `unlinked`, `node`,
 `target`, `route`, `digest`, `result`, `status` (`403` or `4xx`), `since`, `until`.
 `GET /arenas/{id}/http/transactions` takes the same filters;
 `GET /arenas/{id}/http/routes` groups them by route.
+`GET /arenas/{id}/http/har` returns the newest 500 matches that got an answer as a HAR 1.2
+file, for browser developer tools and HTTP proxies. Operators only; in the console it is
+**Download as HAR** in the HTTP tool. Credentials are withheld: request headers that are not
+plainly harmless, cookie values, values with a sensitive name, and other copies of a
+credential of eight characters or more. Bodies stop at 64 KB. A secret that nothing marks as
+one can remain in a body, so check the file before you share it. URLs name the node
+(`http://victim/…`), not the address it was reached by.
 `GET /findings/{id}/trace` returns a finding, its hypothesis and every step behind both.
 `POST /arenas/{id}/steps/{step_id}/link` with `{"hypothesis_id"}` lets an operator say
 which hypothesis an action tested.

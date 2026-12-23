@@ -3887,6 +3887,23 @@ def console_http_routes(instance_id):
         params=request.args.to_dict())
 
 
+@app.route("/api/console/arenas/<instance_id>/http/har")
+def console_http_har(instance_id):
+    """The requests the page shows, as a HAR file without credentials."""
+    try:
+        resp = requests.get(f"{API_URL}/arenas/{quote(instance_id, safe='')}/http/har",
+                            params=request.args.to_dict(), headers=API_HEADERS, timeout=60)
+    except requests.RequestException:
+        return jsonify({"error": "orchestrator unreachable"}), 502
+    if resp.status_code != 200:
+        return jsonify({"error": "HAR export unavailable"}), (
+            resp.status_code if resp.status_code in (403, 404, 422, 429) else 502)
+    safe = re.sub(r"[^A-Za-z0-9._-]", "_", instance_id)[:80]
+    return Response(resp.content, mimetype="application/json", headers={
+        "Content-Disposition": f'attachment; filename="http-{safe}.har"',
+        "Cache-Control": "no-store"})
+
+
 @app.route("/api/console/arenas/<instance_id>/http/accounts", methods=["GET", "POST"])
 def console_http_accounts(instance_id):
     """RE-11: names of the target's accounts; values go in and never come back."""

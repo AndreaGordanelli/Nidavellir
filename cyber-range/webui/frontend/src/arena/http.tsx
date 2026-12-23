@@ -34,6 +34,8 @@ const METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"];
 /** "" keeps whoever the original was sent as. */
 const KEEP = "";
 const NOBODY = "-";
+/** The most requests the server puts in one HAR file. */
+const HAR_LIMIT = 500;
 
 type Draft = {
   node: string;
@@ -298,6 +300,18 @@ export function HttpWorkbench({ arena }: { arena: ArenaData }) {
             hypotheses={hypotheses}
             agents={agents}
           />
+          {!!page?.total && (
+            <p className="tool-export">
+              <a href={`/api/console/arenas/${id}/http/har?${query}`} download>
+                Download as HAR
+              </a>
+              <span>
+                {page.total > HAR_LIMIT
+                  ? `newest ${HAR_LIMIT} matches, credentials withheld`
+                  : "credentials withheld"}
+              </span>
+            </p>
+          )}
           {byRoute ? (
             <RouteList
               path={`/api/console/arenas/${id}/http/routes?${query}`}
