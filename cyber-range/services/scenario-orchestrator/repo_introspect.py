@@ -80,8 +80,9 @@ _LANG_DEFAULT_PORT = {
     "node": 3000, "python": 8000, "ruby": 3000, "php": 8080, "go": 8080, "java": 8080,
 }
 
-_EXPOSE_RE = re.compile(r"^\s*EXPOSE\s+(.+)$", re.IGNORECASE | re.MULTILINE)
-_FROM_RE = re.compile(r"^\s*FROM\s+(\S+)", re.IGNORECASE | re.MULTILINE)
+# The indent stays on its line: `^\s*` would rescan a run of blank lines from each one.
+_EXPOSE_RE = re.compile(r"^[^\S\n]*EXPOSE\s+(.+)$", re.IGNORECASE | re.MULTILINE)
+_FROM_RE = re.compile(r"^[^\S\n]*FROM\s+(\S+)", re.IGNORECASE | re.MULTILINE)
 # Ports mentioned in prose/config, e.g. "localhost:8080", ":3000", "port 5000".
 _README_PORT_RE = re.compile(r"(?:localhost|127\.0\.0\.1|0\.0\.0\.0|:)(?::)?(\d{2,5})\b")
 _PORT_WORD_RE = re.compile(r"\bport[\s:=]+(\d{2,5})\b", re.IGNORECASE)
