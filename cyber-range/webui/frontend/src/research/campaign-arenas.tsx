@@ -2,7 +2,7 @@ import { useState } from "react";
 import type React from "react";
 import { postJson } from "../api";
 import type { CampaignListItem, UnassignedArena } from "../types";
-import { Panel, useWorkspaceData } from "../ui";
+import { Loading, Panel, useWorkspaceData } from "../ui";
 import "./source-review.css";
 import "./campaigns.css";
 
@@ -95,7 +95,14 @@ export function JoinArena({
       setPending(false);
     }
   }
-  if (!unassigned?.arenas.length) return null;
+  if (!unassigned) return <Loading />;
+  if (!unassigned.arenas.length)
+    return (
+      <p>
+        Every arena with research is in a campaign. A new one joins when you
+        launch it here.
+      </p>
+    );
   return (
     <form className="source-review-form campaign-add" onSubmit={join}>
       <label>

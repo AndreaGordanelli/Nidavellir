@@ -1949,7 +1949,8 @@ needs a researcher binding on a live arena of the campaign; a pause halts writes
 - `GET .../resume`: the packet, at most 6144 bytes. `since` replaces the last session.
 - `GET .../context?q=&kind=&state=&stale=&offset=`: entries, hypotheses and findings with any
   of the words, 20 a page. Without `q`, everything of the kind, newest first. By campaign,
-  `origin` (`agent`, `human` or `import`) keeps entries of one kind of author.
+  `origin` (`agent`, `human` or `import`) keeps entries of one kind of author. `kind=entry`
+  leaves out hypotheses and findings.
 - `GET .../context/{ref}`: one record in full. `ref` is `knowledge:<id>`, `hypothesis:<id>`,
   `finding:<id>`, `message:<id>` or `step:<id>`.
 - `POST .../knowledge` with `{kind, title, text, cites?, steps?, hypothesis_id?, replaces?}`;

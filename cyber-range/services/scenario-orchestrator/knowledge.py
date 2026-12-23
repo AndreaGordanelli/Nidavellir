@@ -25,7 +25,7 @@ from models import (
 from research_code import ResearchCodeError
 
 KINDS = ("fact", "dead_end", "decision", "note")
-SEARCH_KINDS = (*KINDS, "hypothesis", "finding")
+SEARCH_KINDS = (*KINDS, "entry", "hypothesis", "finding")  # entry: any of KINDS
 LIVE = ("claim", "confirmed")
 MAX_TITLE = 200
 MAX_BODY = 20_000
@@ -232,10 +232,10 @@ def search(session, campaign_id: str, query: str = "", *, kind: str | None = Non
     newest. Without a query, everything of the kind."""
     wanted = list(dict.fromkeys(words(query)))[:12]
     hits: list[tuple[int, object, object]] = []  # (score, time, row)
-    if kind is None or kind in KINDS:
+    if kind in (None, "entry", *KINDS):
         stmt = select(Knowledge).where(Knowledge.campaign_id == campaign_id,
                                        Knowledge.state.in_([state] if state else LIVE))
-        if kind:
+        if kind in KINDS:
             stmt = stmt.where(Knowledge.kind == kind)
         if origin:
             stmt = stmt.where(Knowledge.author_kind == origin)

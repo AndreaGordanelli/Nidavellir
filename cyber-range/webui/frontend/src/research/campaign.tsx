@@ -1,4 +1,5 @@
-// RE-07: one page that says where a campaign stands and what to do next.
+// RE-07: the campaign workspace. It fits the screen: a fixed head, a fixed list of
+// sections with counts, and below them the windows of the open section.
 import { useEffect, useState } from "react";
 import type React from "react";
 import { ago, parse } from "../shared/board";
@@ -8,51 +9,43 @@ import type {
   CampaignOverview,
   CampaignSummary,
   CodeMap,
-  HypothesisPage,
-  HypothesisView,
   ResearchStep,
   WaitingItem,
 } from "../types";
 import {
+  ErrorBoundary,
   ErrorState,
   Loading,
-  PageHead,
   formatObserved,
   useWorkspaceData,
 } from "../ui";
-import { JoinArena, arenaHref, plural } from "./campaign-arenas";
-import { DraftDrawer, ReviewDrawer, type ReviewView } from "./campaign-drawers";
+import { arenaHref, plural } from "./campaign-arenas";
+import { CAMPAIGN_API } from "./campaign-finding";
 import {
-  AddFinding,
-  CAMPAIGN_API,
-  CAPTION,
-  FindingDrawer,
-  STATE_LABEL,
-} from "./campaign-finding";
+  Arenas,
+  Code,
+  Findings,
+  Hypotheses,
+  Knowledge,
+  findingRows,
+} from "./campaign-sections";
+import { Step, clock, day } from "./campaign-text";
+import {
+  Facts,
+  List,
+  Pair,
+  Part,
+  Quiet,
+  Tabs,
+  Window,
+  useAddress,
+  type Address,
+} from "./campaign-window";
 import "./campaign.css";
 
 const REFRESH = 15_000;
 const HOUR = 3_600_000;
 const SAME_KIND_SHOWN = 3;
-const FINDINGS_SHOWN = 10;
-const ENDED_SHOWN = 5;
-const AREAS_SHOWN = 10;
-
-const capital = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
-const day = (value: string | null | undefined) => {
-  const at = parse(value);
-  return at
-    ? new Date(at).toLocaleDateString("en-GB", {
-        day: "numeric",
-        month: "short",
-      })
-    : "";
-};
-const clock = (value: string) =>
-  new Date(parse(value)).toLocaleTimeString("en-GB", {
-    hour: "2-digit",
-    minute: "2-digit",
-  });
 
 /** When the previous visit ended. A visit ends after an hour without this page, so a
  *  reload does not empty "Since your last visit". Null on a first visit. */
@@ -87,80 +80,6 @@ function useLastVisit(campaignId: string) {
     return () => window.clearInterval(timer);
   }, [key, since]);
   return since;
-}
-
-function Box({
-  title,
-  aside,
-  children,
-}: {
-  title: string;
-  aside?: React.ReactNode;
-  children: React.ReactNode;
-}) {
-  return (
-    <section className="camp-box" aria-label={title}>
-      <header>
-        <h2>{title}</h2>
-        {aside}
-      </header>
-      {children}
-    </section>
-  );
-}
-
-function Quiet({ title, detail }: { title: string; detail?: string }) {
-  return (
-    <div className="camp-quiet">
-      <p>{title}</p>
-      {detail && <small>{detail}</small>}
-    </div>
-  );
-}
-
-function More({
-  all,
-  total,
-  shown,
-  onToggle,
-}: {
-  all: boolean;
-  total: number;
-  shown: number;
-  onToggle: () => void;
-}) {
-  if (total <= shown) return null;
-  return (
-    <p className="camp-foot">
-      <button type="button" className="camp-link" onClick={onToggle}>
-        {all ? `Show the first ${shown}` : `Show all ${total}`}
-      </button>
-    </p>
-  );
-}
-
-const TOOL: Record<ResearchStep["tool"], string> = {
-  http: "Request",
-  code: "Read",
-  exec: "Command",
-  browser: "Page",
-  poc: "PoC",
-  file: "File",
-};
-
-function Step({ step }: { step: ResearchStep }) {
-  const target = step.target ?? "";
-  const searched = step.tool === "code" && step.method === "search";
-  return (
-    <>
-      {searched ? "Searched" : TOOL[step.tool]}{" "}
-      <code>
-        {step.tool === "http" && `${step.method} `}
-        {step.tool === "code" && !searched ? target.split("/").pop() : target}
-      </code>
-      {step.status ? ` ${step.status}` : ""}
-    </>
-  );
 }
 
 const WAITING: Record<
@@ -226,80 +145,84 @@ const WAITING: Record<
 
 function Waiting({
   items,
+  address,
+  picked,
   onAct,
+  onAll,
 }: {
   items: WaitingItem[];
+  address: Address;
+  picked: boolean;
   onAct: (item: WaitingItem) => void;
+  /** True when another section lists them all; otherwise they unfold here. */
+  onAll: (kind: WaitingItem["kind"]) => boolean;
 }) {
   // Many of one kind must not push the others out of sight.
   const [whole, setWhole] = useState<string[]>([]);
-  const nth = new Map<string, number>();
-  const rows = items.map((item) => {
-    const place = (nth.get(item.kind) ?? 0) + 1;
-    nth.set(item.kind, place);
-    return { item, place };
-  });
-  const shown = rows.filter(
-    ({ item, place }) =>
-      place <= SAME_KIND_SHOWN + 1 || whole.includes(item.kind),
-  );
+  const kinds = [...new Set(items.map((item) => item.kind))];
   return (
-    <Box
+    <Window
+      id="waiting"
+      address={address}
       title="Waiting for you"
-      aside={items.length > 1 && <span>Most blocking first</span>}
+      count={items.length}
+      picked={picked}
+      foot={items.length > 1 && <span>Most blocking first</span>}
     >
       {items.length ? (
         <ul>
-          {shown.map(({ item, place }, index) => {
-            const { verb, action, text } = WAITING[item.kind];
-            const more = (nth.get(item.kind) ?? 0) - SAME_KIND_SHOWN;
-            if (
-              place > SAME_KIND_SHOWN &&
-              more > 1 &&
-              !whole.includes(item.kind)
-            )
-              return (
-                <li key={`more ${item.kind}`} className="camp-row camp-wait">
+          {kinds.map((kind) => {
+            const same = items.filter((item) => item.kind === kind);
+            const { verb, action, text } = WAITING[kind];
+            const fold =
+              same.length > SAME_KIND_SHOWN + 1 && !whole.includes(kind);
+            return [
+              ...(fold ? same.slice(0, SAME_KIND_SHOWN) : same).map((item) => {
+                const first = item === items[0];
+                return (
+                  <li
+                    key={`${kind} ${item.ref}`}
+                    className={`camp-row camp-wait${first ? " first" : ""}`}
+                  >
+                    <b>{verb}</b>
+                    <div>
+                      <p title={text(item)}>{text(item)}</p>
+                      {item.by && (
+                        <small>
+                          {item.by}, {day(item.at)}
+                        </small>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      className={`camp-button${first ? " gold" : ""}`}
+                      onClick={() => onAct(item)}
+                    >
+                      {action}
+                    </button>
+                  </li>
+                );
+              }),
+              fold && (
+                <li key={`more ${kind}`} className="camp-row camp-wait">
                   <b>{verb}</b>
-                  <p>{more} more like these</p>
+                  <p>{same.length - SAME_KIND_SHOWN} more like these</p>
                   <button
                     type="button"
                     className="camp-button"
-                    onClick={() => setWhole([...whole, item.kind])}
+                    onClick={() => onAll(kind) || setWhole([...whole, kind])}
                   >
                     Show all
                   </button>
                 </li>
-              );
-            return (
-              <li
-                key={item.ref ?? item.kind}
-                className={`camp-row camp-wait${index ? "" : " first"}`}
-              >
-                <b>{verb}</b>
-                <div>
-                  <p>{text(item)}</p>
-                  {item.by && (
-                    <small>
-                      {item.by}, {day(item.at)}
-                    </small>
-                  )}
-                </div>
-                <button
-                  type="button"
-                  className={`camp-button${index ? "" : " gold"}`}
-                  onClick={() => onAct(item)}
-                >
-                  {action}
-                </button>
-              </li>
-            );
+              ),
+            ];
           })}
         </ul>
       ) : (
         <Quiet title="Nothing waits for you" />
       )}
-    </Box>
+    </Window>
   );
 }
 
@@ -309,25 +232,34 @@ const isActive = (step: ResearchStep | null, now: number) =>
 function Agents({
   working,
   now,
+  address,
+  picked,
 }: {
   working: CampaignOverview["now"]["working"];
   now: number;
+  address: Address;
+  picked: boolean;
 }) {
   const agents = working.flatMap((arena) =>
     arena.agents.map((agent) => ({ ...agent, arena })),
   );
+  const active = agents.filter((agent) => isActive(agent.last_step, now));
   const one = working.length === 1 ? working[0] : null;
   return (
-    <Box
+    <Window
+      id="agents"
+      address={address}
       title="Agents"
+      count={agents.length ? `${active.length} of ${agents.length} active` : 0}
+      picked={picked}
       aside={
         one ? (
-          <span>
+          <small className="camp-cut">
             {one.name || one.arena_id}
             {one.expires_at && `, closes ${clock(one.expires_at)}`}
-          </span>
+          </small>
         ) : (
-          working.length > 1 && <span>{working.length} arenas</span>
+          working.length > 1 && <small>{working.length} arenas</small>
         )
       }
     >
@@ -380,7 +312,104 @@ function Agents({
           detail="Launch one and bind an agent. What it learns stays in this campaign."
         />
       )}
-    </Box>
+    </Window>
+  );
+}
+
+function Direction({
+  items,
+  address,
+  picked,
+}: {
+  items: CampaignOverview["direction"];
+  address: Address;
+  picked: boolean;
+}) {
+  const focus = items.filter((item) => item.kind === "focus");
+  const rules = items.filter((item) => item.kind === "constraint");
+  const asked = items.filter((item) => item.kind === "question");
+  return (
+    <Window
+      id="direction"
+      address={address}
+      title="Direction"
+      picked={picked}
+      foot={
+        <>
+          <button
+            type="button"
+            className="camp-button"
+            onClick={() => openDirection({ kind: "focus" })}
+          >
+            {focus.length ? "Change focus" : "Set a focus"}
+          </button>
+          <button
+            type="button"
+            className="camp-button"
+            onClick={() => openDirection({ kind: "constraint" })}
+          >
+            Add a constraint
+          </button>
+          <span className="camp-gap" />
+          <button
+            type="button"
+            className="camp-link"
+            onClick={() => openDirection({})}
+          >
+            All messages
+          </button>
+        </>
+      }
+    >
+      <div className="camp-detail">
+        {focus.length ? (
+          focus.map((item) => (
+            <div key={item.id}>
+              <blockquote>{item.text}</blockquote>
+              <small>
+                Focus since {day(item.at)}
+                {item.hypothesis_id && `, on ${item.hypothesis_id}`}.
+                {item.state === "sent"
+                  ? " No agent has received it yet."
+                  : " Agents have received it."}
+                {item.arena_id && " One arena only."}
+              </small>
+            </div>
+          ))
+        ) : (
+          <div>
+            <h3>No focus is set</h3>
+            <small>Tell the agents what matters most now.</small>
+          </div>
+        )}
+        <Part title="Standing constraints">
+          {rules.length ? (
+            <ul className="camp-rules">
+              {rules.map((item) => (
+                <li key={item.id}>
+                  {item.text}
+                  {item.arena_id && <small>One arena only</small>}
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <small>None. Agents follow the briefing of their arena.</small>
+          )}
+        </Part>
+        {asked.length > 0 && (
+          <Part title="You asked the agents">
+            <ul>
+              {asked.map((item) => (
+                <li key={item.id}>
+                  {item.text}
+                  <small>{day(item.at)}, not answered yet</small>
+                </li>
+              ))}
+            </ul>
+          </Part>
+        )}
+      </div>
+    </Window>
   );
 }
 
@@ -405,741 +434,163 @@ const CHANGES: Record<string, [one: string, many: string]> = {
   ],
 };
 
+type Change = CampaignOverview["changed"][number];
+
+/** Where a change is shown in full; some, such as an import, have no single place. */
+function placeOf(ref?: string): Record<string, string | null> | null {
+  const [kind, key] = [ref?.split(":")[0], ref?.slice(ref.indexOf(":") + 1)];
+  if (kind === "hypothesis")
+    return { view: "hypotheses", show: "all", item: key ?? null };
+  if (kind === "finding") return { view: "findings", item: key ?? null };
+  if (kind === "knowledge")
+    return { view: "knowledge", show: "all", item: ref ?? null };
+  return null;
+}
+
 function Since({
   overview,
   first,
+  address,
 }: {
   overview: CampaignOverview;
   first: boolean;
+  address: Address;
 }) {
+  const { query, change, go } = address;
   const counts = overview.changed_counts;
+  const item = query.get("item");
   const kinds = [
     ...Object.keys(CHANGES).filter((what) => counts[what]),
     ...Object.keys(counts).filter((what) => !CHANGES[what]),
   ];
+  const label = (what: string) =>
+    CHANGES[what]?.[counts[what] === 1 ? 0 : 1] ?? what.replace("_", " ");
+  const of = (what: string) =>
+    overview.changed.filter((one) => one.what === what);
+  const chosen = item && counts[item] ? of(item) : null;
+  const row = (one: Change, index: number) => {
+    const place = placeOf(one.ref);
+    const text = one.text || one.ref || "";
+    return (
+      <li key={index}>
+        {place ? (
+          <button type="button" className="camp-link" onClick={() => go(place)}>
+            {text}
+          </button>
+        ) : (
+          text
+        )}
+        <small>
+          {one.ref?.startsWith("hypothesis:") && `${one.ref.slice(11)}, `}
+          {one.by && `${one.by}, `}
+          {day(one.at)}
+        </small>
+      </li>
+    );
+  };
   return (
-    <Box
-      title={first ? "The last seven days" : "Since your last visit"}
-      aside={<span>{formatObserved(overview.since)}</span>}
-    >
-      {kinds.length ? (
-        <div className="camp-since">
-          {kinds.map((what) => {
-            const items = overview.changed.filter((item) => item.what === what);
-            const [one, many] = CHANGES[what] ?? [
-              what.replace("_", " "),
-              what.replace("_", " "),
-            ];
-            return (
-              <details key={what}>
-                <summary>
-                  <b className={what.endsWith("supported") ? "camp-bad" : ""}>
-                    {counts[what]}
-                  </b>
-                  <span>{counts[what] === 1 ? one : many}</span>
-                </summary>
-                <ul>
-                  {items.map((item, index) => (
-                    <li key={index}>
-                      {item.text || item.ref}
-                      <small>
-                        {item.ref?.startsWith("hypothesis:") &&
-                          `${item.ref.slice(11)}, `}
-                        {item.by && `${item.by}, `}
-                        {day(item.at)}
-                      </small>
-                    </li>
-                  ))}
-                  {items.length < counts[what] && (
-                    <li>
-                      <small>
-                        {counts[what] - items.length} older ones not listed
-                      </small>
-                    </li>
-                  )}
-                </ul>
-              </details>
-            );
-          })}
-        </div>
-      ) : (
-        <Quiet title="Nothing changed" />
-      )}
-    </Box>
+    <Pair
+      address={address}
+      list={
+        <Window
+          id="list"
+          address={address}
+          title={first ? "The last seven days" : "Since your last visit"}
+          count={formatObserved(overview.since)}
+        >
+          {kinds.length ? (
+            <List
+              head="What changed"
+              name={(what) => `${counts[what]} ${label(what)}`}
+              under={(what) => of(what)[0]?.text ?? ""}
+              columns={[
+                {
+                  head: "Newest",
+                  width: 90,
+                  cell: (what) => <small>{day(of(what)[0]?.at)}</small>,
+                },
+              ]}
+              rows={kinds}
+              keyOf={(what) => what}
+              chosen={item}
+              onOpen={(what) => change({ item: what })}
+            />
+          ) : (
+            <Quiet title="Nothing changed" />
+          )}
+        </Window>
+      }
+      detail={
+        item &&
+        chosen && (
+          <Window
+            id="detail"
+            address={address}
+            title="Changes"
+            count={`${counts[item]} ${label(item)}`}
+            onClose={() => change({ item: null, big: null })}
+          >
+            <div className="camp-detail">
+              <ul className="camp-lines">{chosen.map(row)}</ul>
+              {chosen.length < counts[item] && (
+                <small>
+                  {counts[item] - chosen.length} older ones not listed
+                </small>
+              )}
+            </div>
+          </Window>
+        )
+      }
+    />
   );
 }
 
-function Direction({ items }: { items: CampaignOverview["direction"] }) {
-  const focus = items.filter((item) => item.kind === "focus");
-  const rules = items.filter((item) => item.kind === "constraint");
-  const asked = items.filter((item) => item.kind === "question");
-  const where = (item: CampaignOverview["direction"][number]) =>
-    item.arena_id ? " One arena only." : "";
+function About({
+  summary,
+  address,
+}: {
+  summary: CampaignSummary;
+  address: Address;
+}) {
+  const { research } = summary;
   return (
-    <div className="camp-two">
-      <Box
-        title="Direction"
-        aside={
-          <button
-            type="button"
-            className="camp-link"
-            onClick={() => openDirection({})}
-          >
-            All messages
-          </button>
-        }
+    <div className="camp-pair one">
+      <Window
+        id="about"
+        address={address}
+        title="About this campaign"
+        onClose={() => address.go({})}
       >
-        <div className="camp-focus">
-          {focus.length ? (
-            focus.map((item) => (
-              <div key={item.id}>
-                <blockquote>{item.text}</blockquote>
-                <small>
-                  Focus since {day(item.at)}
-                  {item.hypothesis_id && `, on ${item.hypothesis_id}`}.
-                  {item.state === "sent"
-                    ? " No agent has received it yet."
-                    : " Agents have received it."}
-                  {where(item)}
-                </small>
-              </div>
-            ))
-          ) : (
-            <Quiet
-              title="No focus is set"
-              detail="Tell the agents what matters most now."
-            />
-          )}
-          <button
-            type="button"
-            className="camp-button"
-            onClick={() => openDirection({ kind: "focus" })}
-          >
-            {focus.length ? "Change focus" : "Set a focus"}
-          </button>
-          {asked.length > 0 && (
-            <>
-              <h3>You asked the agents</h3>
-              <ul>
-                {asked.map((item) => (
-                  <li key={item.id}>
-                    {item.text}
-                    <small>{day(item.at)}, not answered yet</small>
-                  </li>
-                ))}
-              </ul>
-            </>
-          )}
-        </div>
-      </Box>
-      <Box
-        title="Standing constraints"
-        aside={
-          <button
-            type="button"
-            className="camp-link"
-            onClick={() => openDirection({ kind: "constraint" })}
-          >
-            Add
-          </button>
-        }
-      >
-        {rules.length ? (
-          <ul className="camp-rules">
-            {rules.map((item) => (
-              <li key={item.id}>
-                {item.text}
-                {item.arena_id && <small>One arena only</small>}
-              </li>
-            ))}
-          </ul>
-        ) : (
-          <Quiet
-            title="None"
-            detail="Agents follow the briefing of their arena."
+        <div className="camp-detail">
+          <Facts
+            facts={[
+              [
+                "Created",
+                `${formatObserved(summary.created_at)} by ${summary.actor}`,
+              ],
+              ["Id", <code>{summary.campaign_id}</code>],
+              ["Note", summary.note],
+              [
+                "Coverage",
+                `${research.coverage.reviewed} of ${research.coverage.planned} planned surfaces reviewed in ${plural(research.sweep_count, "sweep")}${research.research_mode ? ". Agents must cite a hypothesis" : ""}`,
+              ],
+              [
+                "Limits of the record",
+                summary.unresolved.length > 0 && (
+                  <ul>
+                    {summary.unresolved.map((reason) => (
+                      <li key={reason}>{reason}</li>
+                    ))}
+                  </ul>
+                ),
+              ],
+            ]}
           />
-        )}
-      </Box>
+        </div>
+      </Window>
     </div>
   );
 }
-
-function folders(item: HypothesisView) {
-  const names = (item.files ?? []).map(
-    (file) => file.split("/").slice(-2, -1)[0] ?? file,
-  );
-  return [...new Set(names)].join(", ");
-}
-
-const TABS = [
-  { id: "open", label: "Undecided" },
-  { id: "tested", label: "Decided" },
-  { id: "", label: "All" },
-];
-
-function Hypotheses({
-  campaignId,
-  map,
-  tick,
-}: {
-  campaignId: string;
-  map: CodeMap | null;
-  tick: number;
-}) {
-  const [status, setStatus] = useState("open");
-  const [owner, setOwner] = useState("");
-  const [area, setArea] = useState("");
-  const [before, setBefore] = useState<number | null>(null);
-  const query = new URLSearchParams({ limit: "10" });
-  if (status) query.set("status", status);
-  if (owner) query.set("owner", owner);
-  if (area) {
-    const [source, path] = area.split("\n");
-    query.set("source", source);
-    query.set("area", path);
-  }
-  if (before) query.set("before", String(before));
-  const { value, error, loading, refresh } = useWorkspaceData<HypothesisPage>(
-    `${CAMPAIGN_API}/${campaignId}/hypotheses?${query}`,
-  );
-  useEffect(() => {
-    if (tick) refresh();
-  }, [tick]);
-  const states = value?.states;
-  const undecided = states ? states.open + states.testing : 0;
-  const count: Record<string, number> = {
-    open: undecided,
-    tested: states?.decided ?? 0,
-    "": undecided + (states?.decided ?? 0),
-  };
-  const sources = map?.sources ?? [];
-  const areas = sources.flatMap((source) =>
-    source.areas
-      .filter((item) => item.opened && item.area !== "./")
-      .map((item) => ({
-        value: `${source.name}\n${item.area}`,
-        label:
-          (sources.length > 1 ? `${source.name}: ` : "") + shortArea(item.area),
-      })),
-  );
-  const filter =
-    (set: (value: string) => void) =>
-    (event: React.ChangeEvent<HTMLSelectElement>) => {
-      set(event.target.value);
-      setBefore(null);
-    };
-  return (
-    <Box
-      title="Hypotheses"
-      aside={
-        <div className="camp-filters">
-          <div className="camp-tabs" role="group" aria-label="State">
-            {TABS.map((tab) => (
-              <button
-                key={tab.id}
-                type="button"
-                aria-pressed={status === tab.id}
-                onClick={() => {
-                  setStatus(tab.id);
-                  setBefore(null);
-                }}
-              >
-                {tab.label} {states && count[tab.id]}
-              </button>
-            ))}
-          </div>
-          <label>
-            Who
-            <select value={owner} onChange={filter(setOwner)}>
-              <option value="">Anyone</option>
-              {value?.owners?.map((name) => (
-                <option key={name}>{name}</option>
-              ))}
-            </select>
-          </label>
-          <label>
-            Code area
-            <select value={area} onChange={filter(setArea)}>
-              <option value="">Anywhere</option>
-              {areas.map((item) => (
-                <option key={item.value} value={item.value}>
-                  {item.label}
-                </option>
-              ))}
-            </select>
-          </label>
-        </div>
-      }
-    >
-      {error && !value ? (
-        <ErrorState message={error} refresh={refresh} />
-      ) : !value ? (
-        <Loading />
-      ) : value.hypotheses.length ? (
-        <div className="camp-scroll" aria-busy={loading}>
-          <table>
-            <thead>
-              <tr>
-                <th scope="col">Claim</th>
-                <th scope="col">State</th>
-                <th scope="col">Last step</th>
-                <th scope="col">Code read for it</th>
-                <th scope="col">Probes left</th>
-                <th scope="col">Worked on by</th>
-              </tr>
-            </thead>
-            <tbody>
-              {value.hypotheses.map((item) => {
-                const files =
-                  (item.files?.length ?? 0) + (item.more_files ?? 0);
-                return (
-                  <tr key={`${item.arena_id} ${item.id}`}>
-                    <td className="camp-claim">
-                      <p>{String(item.contract.invariant ?? item.id)}</p>
-                      <small>{item.id}</small>
-                    </td>
-                    <td>
-                      {capital(
-                        item.status === "tested"
-                          ? (item.outcome ?? "decided")
-                          : (item.state ?? "open"),
-                      )}
-                      {item.note && <small>{item.note}</small>}
-                    </td>
-                    <td>
-                      {item.last_step ? (
-                        <>
-                          <Step step={item.last_step} />
-                          <small>{day(item.last_step.at)}</small>
-                        </>
-                      ) : (
-                        "Not started"
-                      )}
-                    </td>
-                    <td>
-                      {files ? plural(files, "file") : "None"}
-                      {files > 0 && <small>{folders(item)}</small>}
-                    </td>
-                    <td className="camp-num">
-                      {item.probes_left} of {item.probe_budget}
-                    </td>
-                    <td>
-                      {item.workers?.map((who) => who.name).join(", ") ||
-                        `Nobody yet; registered by ${item.registered_by}`}
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
-      ) : owner || area ? (
-        <Quiet title="No hypothesis matches these filters" />
-      ) : count[""] ? (
-        <Quiet
-          title={
-            status === "open" ? "All of them are decided" : "None is decided"
-          }
-        />
-      ) : (
-        <Quiet
-          title="No hypotheses yet"
-          detail="Agents and operators register them from an arena."
-        />
-      )}
-      {(before || value?.next_before) && (
-        <div className="camp-foot camp-pages">
-          <button
-            type="button"
-            className="camp-link"
-            disabled={!before}
-            onClick={() => setBefore(null)}
-          >
-            ← Newest
-          </button>
-          <button
-            type="button"
-            className="camp-link"
-            disabled={!value?.next_before}
-            onClick={() => setBefore(value?.next_before ?? null)}
-          >
-            Older →
-          </button>
-        </div>
-      )}
-    </Box>
-  );
-}
-
-const shortArea = (area: string) =>
-  area.split("/").filter(Boolean).slice(-2).join("/") + "/";
-
-function Code({
-  campaignId,
-  map,
-  error,
-  refresh,
-}: {
-  campaignId: string;
-  map: CodeMap | null;
-  error: string;
-  refresh: () => void;
-}) {
-  const page = `/console/research/campaigns/${campaignId}/code`;
-  const open = (source: string, area: string) =>
-    `${page}?${new URLSearchParams({ source, path: area.replace(/^\.\//, "").replace(/\/$/, "") })}`;
-  return (
-    <Box
-      title="Code"
-      aside={
-        <a href={page}>
-          {map?.sources.length ? "Open the code" : "Pin a source"}
-        </a>
-      }
-    >
-      {error && !map ? (
-        <ErrorState message={error} refresh={refresh} />
-      ) : !map ? (
-        <Loading />
-      ) : map.sources.length ? (
-        map.sources.map((source) => {
-          const seen = source.areas
-            .filter((area) => area.opened)
-            .sort((a, b) => b.opened - a.opened);
-          const not = source.areas.filter((area) => !area.opened);
-          return (
-            <div key={source.name}>
-              {map.sources.length > 1 && (
-                <h3 className="camp-source">
-                  {source.name} at {source.requested_ref}
-                </h3>
-              )}
-              {source.problem ? (
-                <Quiet
-                  title={`${source.name} cannot be read`}
-                  detail={source.problem}
-                />
-              ) : (
-                <div className="camp-code">
-                  <ul aria-label="Areas read">
-                    {seen.slice(0, AREAS_SHOWN).map((area) => (
-                      <li
-                        key={area.area + area.only_own_files}
-                        className="camp-row camp-area"
-                      >
-                        <a
-                          href={open(source.name, area.area)}
-                          title={area.area}
-                        >
-                          <code>{shortArea(area.area)}</code>
-                        </a>
-                        <progress
-                          max={area.files || 1}
-                          value={area.opened}
-                          aria-label={`${area.opened} of ${area.files} files opened`}
-                        />
-                        <small>
-                          {area.opened} of {area.files}
-                          {area.changed_since > 0 && (
-                            <span className="camp-warn">
-                              {" "}
-                              {area.changed_since} stale
-                            </span>
-                          )}
-                        </small>
-                      </li>
-                    ))}
-                    {!seen.length && (
-                      <li>
-                        <Quiet title="Nothing was read yet" />
-                      </li>
-                    )}
-                  </ul>
-                  <ul aria-label="Untouched areas">
-                    {not.slice(0, AREAS_SHOWN).map((area) => (
-                      <li
-                        key={area.area + area.only_own_files}
-                        className="camp-row camp-area untouched"
-                      >
-                        <a
-                          href={open(source.name, area.area)}
-                          title={area.area}
-                        >
-                          <code>{shortArea(area.area)}</code>
-                        </a>
-                        <small>untouched, {plural(area.files, "file")}</small>
-                      </li>
-                    ))}
-                    {not.length > AREAS_SHOWN && (
-                      <li className="camp-row">
-                        <small>
-                          {not.length - AREAS_SHOWN} more untouched areas
-                        </small>
-                      </li>
-                    )}
-                  </ul>
-                </div>
-              )}
-              <p className="camp-foot">
-                {source.opened} of {source.files} files were opened through
-                Nidavellir
-                {source.changed_since
-                  ? `, and ${source.changed_since} of them changed since`
-                  : ""}
-                . Agents may also read source elsewhere.
-              </p>
-            </div>
-          );
-        })
-      ) : (
-        <Quiet
-          title="No source is pinned"
-          detail="Pin a commit of a checkout: you and the agents then read the same code."
-        />
-      )}
-    </Box>
-  );
-}
-
-const need = (name: string) =>
-  name === "Technically verified" ? "Your verification" : name;
-
-function needs(finding: CampaignOverview["findings"][number]) {
-  if (!finding.needs.length) return finding.next ?? "Nothing";
-  const more = finding.needs.length - 3;
-  return (
-    finding.needs.slice(0, 3).map(need).join(", ") +
-    (more > 0 ? ` and ${more} more` : "")
-  );
-}
-
-function Findings({
-  overview,
-  onFinding,
-  onDraft,
-  onChanged,
-}: {
-  overview: CampaignOverview;
-  onFinding: (finding: CampaignOverview["findings"][number]) => void;
-  onDraft: (id: string) => void;
-  onChanged: () => void;
-}) {
-  const [all, setAll] = useState(false);
-  const { findings, drafts, campaign } = overview;
-  const shown = all ? findings : findings.slice(0, FINDINGS_SHOWN);
-  return (
-    <Box
-      title="Findings and disclosure"
-      aside={
-        <span>
-          {plural(findings.length, "finding")}
-          {drafts.length > 0 && `, ${plural(drafts.length, "unsent report")}`}
-        </span>
-      }
-    >
-      {findings.length + drafts.length ? (
-        <div className="camp-scroll">
-          <table>
-            <thead>
-              <tr>
-                <th scope="col">Finding</th>
-                <th scope="col">Severity</th>
-                <th scope="col">Evidence</th>
-                <th scope="col" title={CAPTION}>
-                  Disclosure
-                </th>
-                <th scope="col">Still needs</th>
-              </tr>
-            </thead>
-            <tbody>
-              {shown.map((finding) => (
-                <tr key={finding.finding_id}>
-                  <td className="camp-claim">
-                    <button
-                      type="button"
-                      className="camp-open"
-                      onClick={() => onFinding(finding)}
-                    >
-                      {finding.title}
-                    </button>
-                    <small>
-                      {finding.cwe || "no CWE"}, {finding.by},{" "}
-                      {day(finding.reported_at)}
-                    </small>
-                  </td>
-                  <td>
-                    {finding.severity ? capital(finding.severity) : "Not rated"}
-                  </td>
-                  <td>
-                    {finding.verdict === "refuted" ? (
-                      "Refuted"
-                    ) : finding.verified ? (
-                      <span className="camp-ok">Verified</span>
-                    ) : (
-                      <span className="camp-warn">Not verified</span>
-                    )}
-                  </td>
-                  <td>{STATE_LABEL[finding.disclosure]}</td>
-                  <td>{needs(finding)}</td>
-                </tr>
-              ))}
-              {drafts.map((draft) => (
-                <tr key={draft.draft_id}>
-                  <td className="camp-claim">
-                    <button
-                      type="button"
-                      className="camp-open"
-                      onClick={() => onDraft(draft.draft_id)}
-                    >
-                      {draft.title || "Untitled report"}
-                    </button>
-                    <small>
-                      Kept draft, {draft.by}, {day(draft.saved_at)}
-                    </small>
-                  </td>
-                  <td>
-                    {typeof draft.fields.severity === "string"
-                      ? capital(draft.fields.severity)
-                      : "Not rated"}
-                  </td>
-                  <td>None</td>
-                  <td>Not sent</td>
-                  <td>A corrected report from the agent</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      ) : (
-        <Quiet title="No findings yet" />
-      )}
-      <More
-        all={all}
-        total={findings.length}
-        shown={FINDINGS_SHOWN}
-        onToggle={() => setAll(!all)}
-      />
-      <details className="camp-foot">
-        <summary>Add a finding by its id</summary>
-        <AddFinding campaignId={campaign.campaign_id} onChanged={onChanged} />
-      </details>
-    </Box>
-  );
-}
-
-function Arenas({
-  overview,
-  onChanged,
-}: {
-  overview: CampaignOverview;
-  onChanged: () => void;
-}) {
-  const [all, setAll] = useState(false);
-  const { working } = overview.now;
-  const { ended, campaign } = overview;
-  return (
-    <Box
-      title="Arenas"
-      aside={
-        <span>
-          {working.length} running, {ended.length} ended
-        </span>
-      }
-    >
-      {working.length + ended.length ? (
-        <ul>
-          {working.map((arena) => (
-            <li key={arena.arena_id} className="camp-row camp-arena">
-              <a href={arenaHref(arena.arena_id)}>
-                {arena.name || arena.arena_id}
-              </a>
-              <small>
-                <span className="camp-ok">
-                  {arena.status === "active"
-                    ? "Running"
-                    : capital(arena.status)}
-                </span>
-                {arena.expires_at &&
-                  `, closes ${day(arena.expires_at)} ${clock(arena.expires_at)}`}
-              </small>
-            </li>
-          ))}
-          {(all ? ended : ended.slice(0, ENDED_SHOWN)).map((arena) => (
-            <li key={arena.arena_id} className="camp-row camp-arena">
-              <a href={arenaHref(arena.arena_id)}>
-                {arena.name || arena.arena_id}
-              </a>
-              <small>
-                {capital(arena.status ?? "record removed")}{" "}
-                {day(arena.ended_at)}
-              </small>
-            </li>
-          ))}
-        </ul>
-      ) : (
-        <Quiet title="No arena yet" />
-      )}
-      <More
-        all={all}
-        total={ended.length}
-        shown={ENDED_SHOWN}
-        onToggle={() => setAll(!all)}
-      />
-      <JoinArena campaignId={campaign.campaign_id} onChanged={onChanged} />
-    </Box>
-  );
-}
-
-// What the page does not need every day: identity, saturation and record limits.
-function About({ summary }: { summary: CampaignSummary }) {
-  const { research } = summary;
-  return (
-    <details className="camp-box camp-about">
-      <summary>About this campaign</summary>
-      <dl>
-        <div>
-          <dt>Created</dt>
-          <dd>
-            {formatObserved(summary.created_at)} by {summary.actor}
-          </dd>
-        </div>
-        <div>
-          <dt>Id</dt>
-          <dd>
-            <code>{summary.campaign_id}</code>
-          </dd>
-        </div>
-        {summary.note && (
-          <div>
-            <dt>Note</dt>
-            <dd>{summary.note}</dd>
-          </div>
-        )}
-        <div>
-          <dt>Coverage</dt>
-          <dd>
-            {research.coverage.reviewed} of {research.coverage.planned} planned
-            surfaces reviewed in {plural(research.sweep_count, "sweep")}
-            {research.research_mode && ". Agents must cite a hypothesis"}
-          </dd>
-        </div>
-        <div>
-          <dt>Limits of the record</dt>
-          <dd>
-            <ul>
-              {summary.unresolved.map((reason) => (
-                <li key={reason}>{reason}</li>
-              ))}
-            </ul>
-          </dd>
-        </div>
-      </dl>
-    </details>
-  );
-}
-
-type Open =
-  { finding: string } | { draft: string } | { review: ReviewView } | null;
 
 export function Campaign({ id }: { id: string }) {
   const valid = /^[0-9a-f]{32}$/.test(id);
@@ -1152,7 +603,7 @@ export function Campaign({ id }: { id: string }) {
   const map = useWorkspaceData<CodeMap>(`${base}/sources?limit=20`);
   const [now, setNow] = useState(() => Date.now());
   const [tick, setTick] = useState(0);
-  const [open, setOpen] = useState<Open>(null);
+  const address = useAddress();
 
   const reload = () => {
     overview.refresh();
@@ -1166,9 +617,11 @@ export function Campaign({ id }: { id: string }) {
     }, REFRESH);
     return () => window.clearInterval(timer);
   }, []);
-  const changed = () => {
+  // Most actions answer with the campaign as it is now.
+  const changed = (next?: CampaignSummary) => {
     reload();
-    summary.refresh();
+    if (next) summary.mutate(next);
+    else summary.refresh();
   };
 
   const value = overview.value;
@@ -1179,18 +632,53 @@ export function Campaign({ id }: { id: string }) {
       <Loading />
     );
 
-  const { campaign, hypotheses } = value;
+  const { campaign, hypotheses, knowledge } = value;
   const { working, waiting } = value.now;
   const page = `/console/research/campaigns/${id}`;
   const launch = `/console/research/new?campaign=${id}`;
-  const agents = working.flatMap((arena) => arena.agents);
-  const active = agents.filter((agent) => isActive(agent.last_step, now));
-  const undecided = hypotheses.open + hypotheses.testing;
-  const total = undecided + hypotheses.decided;
   const pinned = map.value?.sources ?? [];
+  const sum = (key: "opened" | "files") =>
+    pinned.reduce((total, source) => total + source[key], 0);
 
-  const inArena = (finding: { arena_id: string; finding_id: string }) =>
-    `${arenaHref(finding.arena_id)}?tab=findings&finding=${finding.finding_id}`;
+  const sections: { id: string; label: string; count: React.ReactNode }[] = [
+    { id: "now", label: "Now", count: waiting.length },
+    {
+      id: "changes",
+      label: "Changes",
+      count: Object.values(value.changed_counts).reduce((a, b) => a + b, 0),
+    },
+    {
+      id: "hypotheses",
+      label: "Hypotheses",
+      count: hypotheses.open + hypotheses.testing + hypotheses.decided,
+    },
+    {
+      id: "findings",
+      label: "Findings",
+      count: findingRows(value, summary.value).length,
+    },
+    {
+      id: "knowledge",
+      label: "Knowledge",
+      count: knowledge.claim + knowledge.confirmed,
+    },
+    {
+      id: "code",
+      label: "Code",
+      count: pinned.length ? `${sum("opened")} of ${sum("files")}` : 0,
+    },
+    {
+      id: "arenas",
+      label: "Arenas",
+      count: working.length + value.ended.length,
+    },
+  ];
+  const asked = address.query.get("view") ?? "now";
+  const view =
+    asked === "about" || sections.some((one) => one.id === asked)
+      ? asked
+      : "now";
+  const pane = address.query.get("pane") ?? "waiting";
 
   function act(item: WaitingItem) {
     const key = item.ref?.slice(item.ref.indexOf(":") + 1) ?? "";
@@ -1200,17 +688,19 @@ export function Campaign({ id }: { id: string }) {
       case "budget":
         return openDirection({ kind: "stop_hypothesis", hypothesis: key });
       case "verify":
-        return navigate(
-          inArena({ arena_id: item.arena_id ?? "", finding_id: key }),
-        );
+        return address.go({ view: "findings", show: "verify", item: key });
       case "disclose":
-        return setOpen({ finding: key });
+        return address.go({ view: "findings", show: "verified", item: key });
       case "draft":
-        return setOpen({ draft: key });
+        return address.go({ view: "findings", show: "unsent", item: key });
       case "claims":
       case "imported":
       case "stale":
-        return setOpen({ review: item.kind });
+        return address.go({
+          view: "knowledge",
+          show: item.kind,
+          item: "first",
+        });
       case "no_focus":
         return openDirection({ kind: "focus" });
       case "no_source":
@@ -1219,104 +709,147 @@ export function Campaign({ id }: { id: string }) {
         return navigate(launch);
     }
   }
-
-  const findingId = open && "finding" in open ? open.finding : null;
-  const chosen = summary.value?.findings.find((group) =>
-    group.members.some((member) => member.finding_id === findingId),
-  );
-  const draft =
-    open && "draft" in open
-      ? value.drafts.find((item) => item.draft_id === open.draft)
-      : undefined;
+  function all(kind: WaitingItem["kind"]) {
+    const show = { verify: "verify", disclose: "verified", draft: "unsent" }[
+      kind as string
+    ];
+    if (show) address.go({ view: "findings", show });
+    return !!show;
+  }
 
   return (
-    <>
-      <PageHead
-        overline="WORKSPACE / RESEARCH / CAMPAIGN"
-        title={campaign.name}
-        subtitle={[
-          campaign.product,
-          ...pinned.map(
-            (source) => `source ${source.name} at ${source.requested_ref}`,
-          ),
-        ].join(" · ")}
-        action={
-          <span className="page-actions">
-            <a className="button button-outline" href={`${page}/code`}>
-              Code
-            </a>
-            <a className="button button-outline" href={launch}>
-              Launch an arena
-            </a>
-            <button
-              type="button"
-              className="button button-gold"
-              onClick={() => openDirection({})}
-            >
-              Direct
-            </button>
-          </span>
-        }
-      />
-      <div className="camp">
-        <p className="camp-lede">
-          <b>
-            {agents.length
-              ? `${active.length} of ${plural(agents.length, "agent")}`
-              : "No agent is bound"}
-          </b>
-          {agents.length > 0 && " active in the last hour"},{" "}
-          <b>{waiting.length ? plural(waiting.length, "thing") : "nothing"}</b>{" "}
-          waiting for you,{" "}
-          {total
-            ? `${undecided} of ${total} hypotheses undecided`
-            : "no hypotheses yet"}
-          .
-          {summary.value?.research.status === "shelved" &&
-            " The research is shelved as saturated."}
-        </p>
-        <div className="camp-two">
-          <Waiting items={waiting} onAct={act} />
-          <div className="camp">
-            <Agents working={working} now={now} />
-            <Since overview={value} first={!since} />
-          </div>
+    <div className="camp">
+      <header className="camp-head">
+        <div>
+          <h1 tabIndex={-1}>{campaign.name}</h1>
+          <p>
+            {[
+              campaign.product,
+              ...pinned.map(
+                (source) => `source ${source.name} at ${source.requested_ref}`,
+              ),
+              ...(summary.value?.research.status === "shelved"
+                ? ["shelved as saturated"]
+                : []),
+            ].join(" · ")}
+          </p>
         </div>
-        <Direction items={value.direction} />
-        <Hypotheses campaignId={id} map={map.value} tick={tick} />
-        <Code
-          campaignId={id}
-          map={map.value}
-          error={map.error}
-          refresh={map.refresh}
-        />
-        <Findings
-          overview={value}
-          onFinding={(finding) => setOpen({ finding: finding.finding_id })}
-          onDraft={(key) => setOpen({ draft: key })}
-          onChanged={changed}
-        />
-        <Arenas overview={value} onChanged={changed} />
-        {summary.value && <About summary={summary.value} />}
-      </div>
-      {chosen && (
-        <FindingDrawer
-          key={chosen.research_key}
-          campaignId={id}
-          finding={chosen}
-          onChanged={changed}
-          onClose={() => setOpen(null)}
-        />
-      )}
-      {draft && <DraftDrawer draft={draft} onClose={() => setOpen(null)} />}
-      {open && "review" in open && (
-        <ReviewDrawer
-          campaignId={id}
-          view={open.review}
-          onDecided={reload}
-          onClose={() => setOpen(null)}
-        />
-      )}
-    </>
+        <div className="camp-actions">
+          <button
+            type="button"
+            className="camp-button"
+            onClick={() => address.go({ view: "about" })}
+          >
+            About
+          </button>
+          <a className="camp-button" href={launch}>
+            Launch an arena
+          </a>
+          <button
+            type="button"
+            className="camp-button gold"
+            onClick={() => openDirection({})}
+          >
+            Direct
+          </button>
+        </div>
+      </header>
+      <nav className="camp-nav" aria-label="Campaign sections">
+        {sections.map((one) => (
+          <a
+            key={one.id}
+            href={one.id === "now" ? page : `${page}?view=${one.id}`}
+            aria-current={view === one.id ? "page" : undefined}
+          >
+            {one.label} <b>{one.count}</b>
+          </a>
+        ))}
+      </nav>
+      <ErrorBoundary key={view} label="This section">
+        {view === "now" && (
+          <div className={`camp-now${address.query.has("big") ? " one" : ""}`}>
+            <div className="camp-switch">
+              <Tabs
+                label="Window"
+                value={pane}
+                onChange={(next) =>
+                  address.change({ pane: next, big: null }, true)
+                }
+                tabs={[
+                  { id: "waiting", label: "Waiting", count: waiting.length },
+                  { id: "agents", label: "Agents" },
+                  { id: "direction", label: "Direction" },
+                ]}
+              />
+            </div>
+            <Waiting
+              items={waiting}
+              address={address}
+              picked={pane === "waiting"}
+              onAct={act}
+              onAll={all}
+            />
+            <Agents
+              working={working}
+              now={now}
+              address={address}
+              picked={pane === "agents"}
+            />
+            <Direction
+              items={value.direction}
+              address={address}
+              picked={pane === "direction"}
+            />
+          </div>
+        )}
+        {view === "changes" && (
+          <Since overview={value} first={!since} address={address} />
+        )}
+        {view === "hypotheses" && (
+          <Hypotheses
+            campaignId={id}
+            map={map.value}
+            tick={tick}
+            address={address}
+          />
+        )}
+        {view === "findings" && (
+          <Findings
+            overview={value}
+            summary={summary.value}
+            address={address}
+            onChanged={changed}
+          />
+        )}
+        {view === "knowledge" && (
+          <Knowledge overview={value} address={address} onChanged={reload} />
+        )}
+        {view === "code" && (
+          <Code
+            campaignId={id}
+            map={map.value}
+            error={map.error}
+            refresh={map.refresh}
+            address={address}
+          />
+        )}
+        {view === "arenas" && (
+          <Arenas
+            overview={value}
+            summary={summary.value}
+            address={address}
+            onChanged={changed}
+          />
+        )}
+        {view === "about" &&
+          (summary.value ? (
+            <About summary={summary.value} address={address} />
+          ) : summary.error ? (
+            <ErrorState message={summary.error} refresh={summary.refresh} />
+          ) : (
+            <Loading />
+          ))}
+      </ErrorBoundary>
+    </div>
   );
 }

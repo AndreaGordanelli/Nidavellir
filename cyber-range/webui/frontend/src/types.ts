@@ -970,6 +970,7 @@ export type CampaignOverview = {
     at: string;
   }[];
   hypotheses: { open: number; testing: number; decided: number };
+  knowledge: { claim: number; confirmed: number; stale: number };
   findings: {
     finding_id: string;
     arena_id: string;

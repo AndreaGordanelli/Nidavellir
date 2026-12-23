@@ -1,5 +1,5 @@
 // One finding group of a campaign: its disclosure state, history and bundles.
-import { useEffect, useId, useRef, useState } from "react";
+import { useId, useState } from "react";
 import type React from "react";
 import { postJson } from "../api";
 import type {
@@ -9,6 +9,7 @@ import type {
   DisclosureState,
 } from "../types";
 import { DisabledReason, formatObserved } from "../ui";
+import { Facts, Part } from "./campaign-window";
 import "./source-review.css";
 import "./campaigns.css";
 
@@ -176,19 +177,18 @@ export function AddFinding({
   );
 }
 
-export function FindingDrawer({
+/** What the operator can record about a finding group. The window shows ``body``
+ *  and keeps ``notice`` and the form's button in sight. */
+export function useDisclosure({
   campaignId,
   finding,
   onChanged,
-  onClose,
 }: {
   campaignId: string;
   finding: CampaignFinding;
   onChanged: (summary: CampaignSummary) => void;
-  onClose: () => void;
 }) {
-  const dialog = useRef<HTMLDialogElement>(null);
-  const titleId = useId();
+  const formId = useId();
   const [state, setState] = useState<DisclosureState>(finding.disclosure.state);
   const [note, setNote] = useState("");
   const [reference, setReference] = useState("");
@@ -197,13 +197,6 @@ export function FindingDrawer({
   const [pending, setPending] = useState(false);
   const [message, setMessage] = useState("");
   const [saved, setSaved] = useState("");
-  useEffect(() => {
-    const element = dialog.current;
-    if (element && !element.open) element.showModal();
-    return () => {
-      if (element?.open) element.close();
-    };
-  }, []);
   const base = `${CAMPAIGN_API}/${campaignId}/findings/${encodeURIComponent(finding.research_key)}`;
   async function refreshSummary() {
     const response = await fetch(`${CAMPAIGN_API}/${campaignId}`, {
@@ -269,215 +262,190 @@ export function FindingDrawer({
       setPending(false);
     }
   }
-  return (
-    <dialog
-      ref={dialog}
-      className="source-review-drawer"
-      aria-labelledby={titleId}
-      onClose={onClose}
-    >
-      <div className="source-review-drawer-head">
-        <div>
-          <span className="eyebrow">FINDING GROUP</span>
-          <h2 id={titleId}>{finding.title || finding.research_key}</h2>
-        </div>
-        <button
-          type="button"
-          className="button button-outline"
-          onClick={() => dialog.current?.close()}
+  const form = (
+    <Part title="Disclosure state">
+      <form id={formId} className="camp-form" onSubmit={save}>
+        <div
+          className="camp-tabs"
+          role="radiogroup"
+          aria-label="Disclosure state"
         >
-          Close
-        </button>
-      </div>
-      <p className="source-review-caption">{CAPTION}</p>
-      <dl className="source-review-facts">
-        <div>
-          <dt>Evidence outcome</dt>
-          <dd>{outcomeText(finding)}</dd>
+          {STATES.map((value) => (
+            <label key={value} className={state === value ? "on" : ""}>
+              <input
+                type="radio"
+                name="disclosure-state"
+                checked={state === value}
+                onChange={() => setState(value)}
+              />
+              {STATE_LABEL[value]}
+            </label>
+          ))}
         </div>
-        <div>
-          <dt>Operator disclosure state</dt>
-          <dd>
-            <StateBadge state={finding.disclosure.state} />
-            <small>{supportText(finding)}</small>
-          </dd>
-        </div>
-        <div>
-          <dt>Group</dt>
-          <dd>
-            <code>{finding.research_key}</code>
-            <small>
-              {finding.cwe || "no CWE"} · {finding.members.length} member
-              {finding.members.length === 1 ? "" : "s"}
-            </small>
-          </dd>
-        </div>
-      </dl>
-      <h3>Identities by verdict</h3>
-      <IdentityList title="Affected" entries={finding.identities.affected} />
-      <IdentityList
-        title="Not observed under controls"
-        entries={finding.identities.not_observed_under_controls}
-      />
-      <IdentityList title="Unknown" entries={finding.identities.unknown} />
-      <p className="campaign-limit">
-        A version that was not run is not listed anywhere.
-      </p>
-
-      <form className="source-review-form" onSubmit={save}>
-        <fieldset>
-          <legend>Disclosure state</legend>
-          <div className="source-review-checks">
-            {STATES.map((value) => (
-              <label key={value}>
-                <input
-                  type="radio"
-                  name="disclosure-state"
-                  checked={state === value}
-                  onChange={() => setState(value)}
-                />
-                {STATE_LABEL[value]}
-              </label>
-            ))}
-          </div>
-        </fieldset>
-        <label>
-          Note (required for regressed and for a return to internal)
-          <textarea
-            maxLength={2000}
-            rows={3}
-            value={note}
-            onChange={(event) => setNote(event.target.value)}
-          />
-        </label>
-        <label>
-          Reference (optional, for example an advisory id)
-          <input
-            maxLength={120}
-            value={reference}
-            onChange={(event) => setReference(event.target.value)}
-          />
-        </label>
-        <button className="button button-gold" disabled={pending}>
-          {pending ? "Saving…" : "Save disclosure state"}
-        </button>
-        <p>
+        <input
+          aria-label="Note"
+          placeholder="Note (required for regressed and for a return to internal)"
+          maxLength={2000}
+          value={note}
+          onChange={(event) => setNote(event.target.value)}
+        />
+        <input
+          aria-label="Reference"
+          placeholder="Reference (optional, for example an advisory id)"
+          maxLength={120}
+          value={reference}
+          onChange={(event) => setReference(event.target.value)}
+        />
+        <small>
           Each save adds an entry. Earlier entries and the evidence are never
           changed.
-        </p>
+        </small>
       </form>
-
-      <h3>Disclosure history</h3>
-      {finding.disclosure_history.length ? (
-        <ul className="source-review-history">
-          {finding.disclosure_history.map((entry, index) => (
-            <li key={`${entry.at}-${index}`}>
-              <StateBadge state={entry.state} />
-              {entry.note && <p>{entry.note}</p>}
-              {entry.reference && <p>Reference: {entry.reference}</p>}
-              <span>
-                {entry.at ? formatObserved(entry.at) : ""} · {entry.actor}
-              </span>
-            </li>
-          ))}
-        </ul>
-      ) : (
-        <p>No entry yet; the state is internal by default.</p>
-      )}
-      {finding.disclosure_history_total > finding.disclosure_history.length && (
-        <p>
-          Showing the newest {finding.disclosure_history.length} of{" "}
-          {finding.disclosure_history_total} entries.
-        </p>
-      )}
-
-      <h3>Disclosure bundle</h3>
-      <div className="source-review-form campaign-bundle">
-        <p>
-          A bundle is a file for you to review. Nothing is sent anywhere. By
-          default it carries digests only.
-        </p>
-        <div className="source-review-checks">
-          <label>
-            <input
-              type="checkbox"
-              checked={includePoc}
-              onChange={(event) => setIncludePoc(event.target.checked)}
-            />
-            Include PoC text (redacted)
-          </label>
-          <label>
-            <input
-              type="checkbox"
-              checked={includeEvidence}
-              onChange={(event) => setIncludeEvidence(event.target.checked)}
-            />
-            Include evidence bodies (redacted)
-          </label>
-        </div>
-        {(includePoc || includeEvidence) && (
-          <p className="campaign-limit">
-            Redaction is pattern-based. Read the bundle before sharing it.
+    </Part>
+  );
+  const record = (
+    <>
+      <Part title="What the evidence shows">
+        <Facts
+          facts={[
+            ["Outcome", outcomeText(finding)],
+            ["Your state", supportText(finding)],
+            [
+              "Group",
+              <>
+                <code>{finding.research_key}</code>, {finding.members.length}{" "}
+                member{finding.members.length === 1 ? "" : "s"}
+              </>,
+            ],
+          ]}
+        />
+      </Part>
+      <Part title="Identities by verdict">
+        <IdentityList title="Affected" entries={finding.identities.affected} />
+        <IdentityList
+          title="Not observed under controls"
+          entries={finding.identities.not_observed_under_controls}
+        />
+        <IdentityList title="Unknown" entries={finding.identities.unknown} />
+        <small>A version that was not run is not listed anywhere.</small>
+      </Part>
+      <Part title="Disclosure history">
+        {finding.disclosure_history.length ? (
+          <ul className="source-review-history">
+            {finding.disclosure_history.map((entry, index) => (
+              <li key={`${entry.at}-${index}`}>
+                <StateBadge state={entry.state} />
+                {entry.note && <p>{entry.note}</p>}
+                {entry.reference && <p>Reference: {entry.reference}</p>}
+                <span>
+                  {entry.at ? formatObserved(entry.at) : ""} · {entry.actor}
+                </span>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p>No entry yet; the state is internal by default.</p>
+        )}
+        {finding.disclosure_history_total >
+          finding.disclosure_history.length && (
+          <p>
+            Showing the newest {finding.disclosure_history.length} of{" "}
+            {finding.disclosure_history_total} entries.
           </p>
         )}
-        <button
-          type="button"
-          className="button button-outline"
-          disabled={pending || !finding.available}
-          aria-describedby={
-            !finding.available
-              ? `bundle-why-${finding.research_key}`
-              : undefined
-          }
-          onClick={bundle}
-        >
-          {pending ? "Working…" : "Generate bundle"}
-        </button>
-        {!finding.available && (
-          <DisabledReason id={`bundle-why-${finding.research_key}`}>
-            The finding records are unavailable, so there is nothing to bundle.
-            Reopen the source arena to restore them.
-          </DisabledReason>
-        )}
-      </div>
-      {finding.bundles.length ? (
-        <ul className="source-review-history campaign-bundles">
-          {finding.bundles.map((item, index) => (
-            <li key={`${item.bundle_digest}-${index}`}>
-              <a
-                href={`${CAMPAIGN_API}/${campaignId}/bundles/${encodeURIComponent(item.bundle_digest)}`}
-                download={`disclosure-bundle-${item.bundle_digest.slice(7, 19)}.json`}
-              >
-                <code>{item.bundle_digest}</code>
-              </a>
-              <p>
-                {item.include_poc ? "PoC text included" : "PoC digest only"} ·{" "}
-                {item.include_evidence
-                  ? "evidence bodies included"
-                  : "evidence digests only"}{" "}
-                · {item.bytes} bytes
-              </p>
-              {item.unresolved_artifacts > 0 && (
-                <p className="source-review-cut">
-                  {item.unresolved_artifacts} artifact
-                  {item.unresolved_artifacts === 1 ? "" : "s"} did not resolve
+      </Part>
+      <Part title="Disclosure bundle">
+        <div className="source-review-form campaign-bundle">
+          <p>
+            A bundle is a file for you to review. Nothing is sent anywhere. By
+            default it carries digests only.
+          </p>
+          <div className="source-review-checks">
+            <label>
+              <input
+                type="checkbox"
+                checked={includePoc}
+                onChange={(event) => setIncludePoc(event.target.checked)}
+              />
+              Include PoC text (redacted)
+            </label>
+            <label>
+              <input
+                type="checkbox"
+                checked={includeEvidence}
+                onChange={(event) => setIncludeEvidence(event.target.checked)}
+              />
+              Include evidence bodies (redacted)
+            </label>
+          </div>
+          {(includePoc || includeEvidence) && (
+            <p className="campaign-limit">
+              Redaction is pattern-based. Read the bundle before sharing it.
+            </p>
+          )}
+          <button
+            type="button"
+            className="button button-outline"
+            disabled={pending || !finding.available}
+            aria-describedby={
+              !finding.available
+                ? `bundle-why-${finding.research_key}`
+                : undefined
+            }
+            onClick={bundle}
+          >
+            {pending ? "Working…" : "Generate bundle"}
+          </button>
+          {!finding.available && (
+            <DisabledReason id={`bundle-why-${finding.research_key}`}>
+              The finding records are unavailable, so there is nothing to
+              bundle. Reopen the source arena to restore them.
+            </DisabledReason>
+          )}
+        </div>
+        {finding.bundles.length ? (
+          <ul className="source-review-history campaign-bundles">
+            {finding.bundles.map((item, index) => (
+              <li key={`${item.bundle_digest}-${index}`}>
+                <a
+                  href={`${CAMPAIGN_API}/${campaignId}/bundles/${encodeURIComponent(item.bundle_digest)}`}
+                  download={`disclosure-bundle-${item.bundle_digest.slice(7, 19)}.json`}
+                >
+                  <code>{item.bundle_digest}</code>
+                </a>
+                <p>
+                  {item.include_poc ? "PoC text included" : "PoC digest only"} ·{" "}
+                  {item.include_evidence
+                    ? "evidence bodies included"
+                    : "evidence digests only"}{" "}
+                  · {item.bytes} bytes
                 </p>
-              )}
-              <span>
-                {formatObserved(item.at)} · {item.actor}
-              </span>
-            </li>
-          ))}
-        </ul>
-      ) : (
-        <p>No bundle generated yet.</p>
-      )}
-      {message && (
-        <p className="source-review-error" role="alert">
-          {message}
-        </p>
-      )}
-      {saved && <p role="status">{saved}</p>}
-    </dialog>
+                {item.unresolved_artifacts > 0 && (
+                  <p className="source-review-cut">
+                    {item.unresolved_artifacts} artifact
+                    {item.unresolved_artifacts === 1 ? "" : "s"} did not resolve
+                  </p>
+                )}
+                <span>
+                  {formatObserved(item.at)} · {item.actor}
+                </span>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p>No bundle generated yet.</p>
+        )}
+      </Part>
+    </>
   );
+  const notice = message ? (
+    <p className="camp-notice camp-bad" role="alert">
+      {message}
+    </p>
+  ) : saved ? (
+    <p className="camp-notice" role="status">
+      {saved}
+    </p>
+  ) : null;
+  return { form, record, notice, formId, pending };
 }

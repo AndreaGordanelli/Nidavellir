@@ -181,8 +181,9 @@ function App() {
       <StaleBanner />
       <ErrorBoundary
         key={
-          // Arena tabs and the open file live in the query and keep the page mounted.
-          arenaId || codeCampaign
+          // Arena tabs, the open file and the campaign's windows live in the query and
+          // keep the page mounted.
+          arenaId || codeCampaign || campaignId
             ? window.location.pathname
             : window.location.pathname + window.location.search
         }

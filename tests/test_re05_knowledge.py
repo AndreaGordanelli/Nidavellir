@@ -189,6 +189,7 @@ def test_entries_go_stale_when_the_cited_file_changes(sources, lab):  # noqa: F8
     assert [r["title"] for r in _search(agent, campaign, stale=True)["results"]] == ["d"]
     assert _search(operator, campaign, state="claim", origin="agent")["total"] == 2
     assert _search(operator, campaign, state="claim", origin="import")["total"] == 0
+    assert set(_search(operator, campaign, kind="entry")["kinds"]) == {"fact"}
     _pin(operator, campaign, "app", old)  # back to the version they were written on
     assert [r["ref"] for r in _search(agent, campaign, stale=True)["results"]] == [again["ref"]]
 
