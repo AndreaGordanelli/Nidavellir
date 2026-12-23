@@ -11,6 +11,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field, StringConstraints
 from sqlalchemy import select
 
+import attack_surface
 import bindings
 import campaign_membership
 import code_workspace
@@ -167,6 +168,13 @@ def campaign_code_map(campaign_id: str, source: str | None = Query(default=None,
         return code_workspace.code_map(campaign_id, name=source, under=under, limit=limit)
     except ResearchCodeError as exc:
         raise _refused(exc) from exc
+
+
+@router.get("/research/campaigns/{campaign_id}/surface")
+def campaign_surface(campaign_id: str, principal: Principal = Depends(require_principal)):
+    """The routes the pinned source declares, next to those that were requested."""
+    _campaign(campaign_id, principal)
+    return attack_surface.surface(campaign_id)
 
 
 @router.post("/research/campaigns/{campaign_id}/sources", status_code=201)

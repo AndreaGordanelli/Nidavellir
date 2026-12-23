@@ -685,6 +685,40 @@ export type CodeMap = {
   note: string;
   sources: CodeSource[];
 };
+export type SurfaceState =
+  "untouched" | "requested" | "tested" | "unclear" | "undeclared";
+/** A route the source declares, or one that was requested and is not declared. */
+export type SurfaceRoute = {
+  state: SurfaceState;
+  /** Empty for any method. */
+  methods: string[];
+  route: string;
+  source: string | null;
+  path: string | null;
+  line: number | null;
+  file_opened: boolean | null;
+  requests: number;
+  answers: Record<string, number>;
+  last_at: string | null;
+  arena_id: string | null;
+  requested_as: string[];
+};
+export type Surface = {
+  campaign_id: string;
+  note: string;
+  sources: {
+    name: string;
+    commit: string;
+    problem: string | null;
+    declared: number;
+    complete: boolean;
+    files: number;
+    opened: number;
+  }[];
+  counts: Record<SurfaceState, number>;
+  requested_complete: boolean;
+  routes: SurfaceRoute[];
+};
 /** One action in an arena, as the linked-steps ledger lists it (RE-02). */
 export type ResearchStep = {
   id: number;

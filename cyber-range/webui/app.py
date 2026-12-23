@@ -2002,7 +2002,7 @@ def console_campaign_hypotheses(campaign_id):
                                            "limit") if key in request.args})
 
 
-@app.route("/api/console/research/campaigns/<campaign_id>/<any(overview,resume,context):view>")
+@app.route("/api/console/research/campaigns/<campaign_id>/<any(overview,resume,context,surface):view>")
 def console_campaign_state(campaign_id, view):
     """RE-05, RE-07: where the campaign stands, the agents' packet, and its knowledge."""
     if not _CAMPAIGN_ID.fullmatch(campaign_id):

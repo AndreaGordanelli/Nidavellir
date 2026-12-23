@@ -1972,6 +1972,14 @@ needs a researcher binding on a live arena of the campaign; a pause halts writes
   blocking first), open direction, hypotheses by state, findings with the report checks they
   still fail and their disclosure state, kept report drafts, ended arenas, and what changed
   after `since` (default: seven days ago). Operators only.
+- `GET /research/campaigns/{id}/surface` lists the routes that the pinned source declares and
+  those that were requested, each with a `state`: `tested` (a request of it was linked to a
+  hypothesis), `requested` (none was), `untouched`, `unclear` (a request fits several
+  declarations equally well) or `undeclared` (requested, not found in the source). `sources`
+  gives the files opened of each pin. Routes are read from the source as text, for Flask,
+  FastAPI, Django, Express, Go, Spring, Laravel, ASP.NET and Rails; one that is built at run
+  time or written over several lines is missing. A request counts for a route its path ends
+  with, because a declaration does not show where its router is mounted. Operators only.
 - `GET /research/campaigns/{id}/hypotheses` also filters by `state` (`open` before its first
   step, `testing`, `decided`), `owner` (registered it or took a step for it), and `source` with
   `area` (a directory that was read or cited for it). Each row has its last step, its files

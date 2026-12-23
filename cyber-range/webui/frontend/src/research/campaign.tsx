@@ -10,6 +10,7 @@ import type {
   CampaignSummary,
   CodeMap,
   ResearchStep,
+  Surface as SurfaceMap,
   WaitingItem,
 } from "../types";
 import {
@@ -29,6 +30,7 @@ import {
   Knowledge,
   findingRows,
 } from "./campaign-sections";
+import { Surface } from "./campaign-surface";
 import { Step, clock, day } from "./campaign-text";
 import {
   Facts,
@@ -601,6 +603,7 @@ export function Campaign({ id }: { id: string }) {
   );
   const summary = useWorkspaceData<CampaignSummary>(base);
   const map = useWorkspaceData<CodeMap>(`${base}/sources?limit=20`);
+  const surface = useWorkspaceData<SurfaceMap>(`${base}/surface`);
   const [now, setNow] = useState(() => Date.now());
   const [tick, setTick] = useState(0);
   const address = useAddress();
@@ -666,6 +669,13 @@ export function Campaign({ id }: { id: string }) {
       id: "code",
       label: "Code",
       count: pinned.length ? `${sum("opened")} of ${sum("files")}` : 0,
+    },
+    {
+      id: "surface",
+      label: "Surface",
+      count: surface.value
+        ? surface.value.routes.length - surface.value.counts.untouched
+        : 0,
     },
     {
       id: "arenas",
@@ -830,6 +840,15 @@ export function Campaign({ id }: { id: string }) {
             map={map.value}
             error={map.error}
             refresh={map.refresh}
+            address={address}
+          />
+        )}
+        {view === "surface" && (
+          <Surface
+            campaignId={id}
+            surface={surface.value}
+            error={surface.error}
+            refresh={surface.refresh}
             address={address}
           />
         )}
