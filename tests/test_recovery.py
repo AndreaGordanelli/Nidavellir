@@ -1,17 +1,21 @@
 """NV-10 offline recovery: historical records, key custody and atomic rejection."""
 from datetime import datetime
 import json
+import os
 import zipfile
 
 import pytest
 from cryptography.fernet import Fernet
-from sqlalchemy import create_engine, select
+from sqlalchemy import create_engine, func, select
 
+import migrate
 import recovery
 from crypto import SecretCipher
-from models import Base, Deployment, Event
+from models import Base, CopilotMessage, Deployment, Event, ProjectionState
 from database import Database
 from uuid import uuid4
+
+from tests.test_pf01_migrations_postgres import _scratch_database
 
 
 def _database(path):
@@ -20,12 +24,18 @@ def _database(path):
     return engine
 
 
-def _source(tmp_path, monkeypatch):
+def _migrated(url, monkeypatch):
+    monkeypatch.setenv("DATABASE_URL", url)
+    migrate.migrate(url)
+    return create_engine(url)
+
+
+def _source(tmp_path, monkeypatch, engine=None):
     root = tmp_path / "source"
     root.mkdir()
     key = Fernet.generate_key().decode()
     monkeypatch.setenv("SECRETS_ENCRYPTION_KEY", key)
-    engine = _database(tmp_path / "source.sqlite")
+    engine = engine or _database(tmp_path / "source.sqlite")
     now = datetime(2026, 9, 27)
     with engine.begin() as conn:
         conn.execute(Deployment.__table__.insert().values(
@@ -65,6 +75,58 @@ def test_encrypted_backup_restore_and_redacted_share(tmp_path, monkeypatch):
     assert (target / "data" / "scenarios" / "synthetic.yaml").is_file()
     assert (target / "keys" / "recovery.env").read_text() == f"SECRETS_ENCRYPTION_KEY={key}\n"
     assert target.joinpath("keys", "recovery.env").stat().st_mode & 0o777 == 0o600
+
+
+def test_restore_into_a_migrated_database(tmp_path, monkeypatch):
+    """The documented recovery: `python -m migrate` on an empty database, then restore."""
+    root, source_db, _ = _source(tmp_path, monkeypatch,
+                                 _migrated(f"sqlite:///{tmp_path}/source.sqlite", monkeypatch))
+    with source_db.begin() as conn:
+        conn.execute(ProjectionState.__table__.update().values(events=1))
+    bundle = tmp_path / "result.nvr"
+    recovery.backup(root, bundle, "a-long-fixture-passphrase", url=str(source_db.url))
+    clean = _migrated(f"sqlite:///{tmp_path}/clean.sqlite", monkeypatch)
+    recovery.restore(bundle, tmp_path / "clean", "a-long-fixture-passphrase", url=str(clean.url))
+    state = select(ProjectionState.__table__).order_by(ProjectionState.name)
+    with source_db.connect() as old, clean.connect() as new:
+        assert new.execute(select(Deployment.id)).scalars().all() == ["old-result"]
+        assert new.execute(state).all() == old.execute(state).all() != []
+
+    used = _migrated(f"sqlite:///{tmp_path}/used.sqlite", monkeypatch)
+    now = datetime(2026, 9, 27)
+    with used.begin() as conn:
+        conn.execute(Deployment.__table__.insert().values(
+            id="in-use", scenario="synthetic", status="destroyed", created_at=now, updated_at=now))
+    with pytest.raises(recovery.RecoveryError, match="database is not empty"):
+        recovery.restore(bundle, tmp_path / "used", "a-long-fixture-passphrase", url=str(used.url))
+    with used.connect() as conn:
+        assert conn.execute(select(Deployment.id)).scalars().all() == ["in-use"]
+
+
+@pytest.mark.skipif(not os.getenv("DATABASE_URL", "").startswith("postgresql"),
+                    reason="PostgreSQL sequences")
+def test_new_records_follow_the_restored_ones_on_postgresql(tmp_path, monkeypatch):
+    now = datetime(2026, 9, 27)
+    message = {"chat_id": "c", "role": "user", "created_at": now}
+    event = {"lab_id": "old-result", "ts": now, "actor": "operator", "type": "note"}
+    with _scratch_database(monkeypatch) as source_url, _scratch_database(monkeypatch) as url:
+        root, source_db, _ = _source(tmp_path, monkeypatch, _migrated(source_url, monkeypatch))
+        with source_db.begin() as conn:
+            conn.execute(CopilotMessage.__table__.insert(), [message, message])
+        bundle = tmp_path / "result.nvr"
+        recovery.backup(root, bundle, "a-long-fixture-passphrase", url=source_url)
+        target_db = _migrated(url, monkeypatch)
+        recovery.restore(bundle, tmp_path / "clean", "a-long-fixture-passphrase", url=url)
+        with target_db.begin() as conn:
+            conn.execute(CopilotMessage.__table__.insert().values(message))
+            conn.execute(Event.__table__.insert().values(event))
+            assert conn.execute(select(CopilotMessage.id).order_by(
+                CopilotMessage.id)).scalars().all() == [1, 2, 3]
+            assert conn.execute(select(Event.id).order_by(Event.id)).scalars().all() == [1, 2]
+            assert conn.execute(select(func.nextval(
+                func.pg_get_serial_sequence("spans", "id")))).scalar_one() == 1
+        source_db.dispose()
+        target_db.dispose()
 
 
 def test_tampered_bundle_leaves_clean_target_untouched(tmp_path, monkeypatch):
