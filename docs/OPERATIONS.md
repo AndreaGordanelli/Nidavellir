@@ -47,6 +47,11 @@ suite against a disposable PostgreSQL 16 service. Live Docker-provider tests and
 the OpenTofu integration test are marked `integration` and explicitly excluded;
 run them separately with `make test-integration` on a suitably provisioned host.
 
+The service images install the same versions: each build context holds a copy of the
+lock as `constraints.txt`. After changing the lock, run `make sync-constraints`; a test
+fails when a copy differs. The *Dependency audit* workflow checks the Python lock and the
+console's npm lock for known advisories weekly and whenever either changes.
+
 NV-02 has a separate destructive-to-its-own-project live acceptance gate:
 
 ```bash

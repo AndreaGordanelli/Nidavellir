@@ -136,7 +136,9 @@ async def run(request: Request, call_next: Callable[[Request], Awaitable[Respons
         return await call_next(request)
     started = datetime.now(timezone.utc)
     body = await request.body()
-    kind = request.url.path.partition(f"/arenas/{arena_id}/")[2]
+    # The routed path. request.url is rebuilt from the Host header, which the caller sets.
+    path = request.scope["path"]
+    kind = path.partition(f"/arenas/{arena_id}/")[2]
     actor, role = principal["name"], principal["role"]
     stance = None
     reserve = spec.budgeted
@@ -165,7 +167,7 @@ async def run(request: Request, call_next: Callable[[Request], Awaitable[Respons
         if not _ACTION_KEY.fullmatch(action_key):
             response = _json(422, "invalid X-Action-Key")
         else:
-            digest = hashlib.sha256(request.method.encode() + request.url.path.encode()
+            digest = hashlib.sha256(request.method.encode() + path.encode()
                                     + body).hexdigest()
             try:
                 action_id, deadline = db.reserve_budget_action(

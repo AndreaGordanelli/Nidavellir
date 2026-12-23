@@ -5,8 +5,8 @@ LABEL description="Nidavellir MCP Agent Gateway"
 WORKDIR /app
 
 # Requirements first for layer caching.
-COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+COPY requirements.txt constraints.txt ./
+RUN pip install --no-cache-dir -r requirements.txt -c constraints.txt
 
 # Package code (the `gateway` package lives under /app/gateway).
 COPY . /app/

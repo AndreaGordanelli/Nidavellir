@@ -14,10 +14,10 @@ LABEL description="Nidavellir WebUI - Flask Dashboard"
 WORKDIR /app
 
 # Copy requirements first (for layer caching)
-COPY requirements.txt .
+COPY requirements.txt constraints.txt ./
 
 # Install Python dependencies
-RUN pip install --no-cache-dir -r requirements.txt
+RUN pip install --no-cache-dir -r requirements.txt -c constraints.txt
 
 # Copy application code
 COPY . /app/webui
