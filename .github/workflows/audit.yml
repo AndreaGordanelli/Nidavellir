@@ -1,0 +1,45 @@
+# Known advisories in the locked dependencies: weekly, and when a lock changes.
+# Kept out of CI so that a newly published advisory does not block unrelated PRs.
+name: Dependency audit
+
+on:
+  schedule:
+    - cron: "17 5 * * 1"
+  push:
+    branches: [main]
+    paths:
+      - "requirements-lock.txt"
+      - "cyber-range/webui/frontend/package-lock.json"
+      - ".github/workflows/audit.yml"
+  pull_request:
+    paths:
+      - "requirements-lock.txt"
+      - "cyber-range/webui/frontend/package-lock.json"
+      - ".github/workflows/audit.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  python:
+    name: Python lock
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11.14"
+      - run: pip install pip-audit==2.10.1
+      - run: pip-audit -r requirements-lock.txt --no-deps --disable-pip
+
+  npm:
+    name: Console npm lock
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22.16.0"
+      - run: npm audit
+        working-directory: cyber-range/webui/frontend

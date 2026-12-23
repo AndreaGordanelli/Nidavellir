@@ -25,10 +25,10 @@ RUN wget -q https://github.com/opentofu/opentofu/releases/download/v${TOFU_VERSI
 WORKDIR /app
 
 # Copy requirements first (for layer caching)
-COPY requirements.txt .
+COPY requirements.txt constraints.txt ./
 
 # Install Python dependencies
-RUN pip install --no-cache-dir -r requirements.txt
+RUN pip install --no-cache-dir -r requirements.txt -c constraints.txt
 
 # Copy application code
 COPY . /app/

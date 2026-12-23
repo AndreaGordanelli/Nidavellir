@@ -161,7 +161,7 @@ async def durable_budget_boundary(request: Request, call_next):
     """OBS-02: declared actions (``@action``) run through ``actions.run``."""
     found = actions.match(app, request.scope)
     if found is None:
-        if (request.method == "POST" and request.url.path.endswith("/poc-jobs")
+        if (request.method == "POST" and request.scope["path"].endswith("/poc-jobs")
                 and (request.headers.get("X-Token-Budget")
                      or request.headers.get("X-Cost-Budget"))):
             return Response(content=json.dumps({
@@ -180,7 +180,8 @@ async def request_context(request: Request, call_next):
     """OBS-07: request ID (accepted or minted, returned), log context, latency."""
     rid = telemetry.accept_request_id(request.headers.get("X-Request-ID"))
     tokens = [telemetry.REQUEST_ID.set(rid)]
-    arena = request.url.path.split("/")[2] if request.url.path.startswith("/arenas/") else None
+    path = request.scope["path"]  # not request.url: that is rebuilt from the Host header
+    arena = path.split("/")[2] if path.startswith("/arenas/") else None
     if arena:
         tokens.append(telemetry.ARENA_ID.set(arena))
     started = time.perf_counter()

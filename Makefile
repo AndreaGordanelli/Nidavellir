@@ -17,7 +17,7 @@ RUFF   := $(if $(wildcard $(VENV_BIN)/ruff),$(VENV_BIN)/ruff,ruff)
 BANDIT := $(if $(wildcard $(VENV_BIN)/bandit),$(VENV_BIN)/bandit,bandit)
 PYTHON := $(if $(wildcard $(VENV_BIN)/python),$(VENV_BIN)/python,python3)
 
-.PHONY: help venv install-dev check-python test test-unit test-integration \
+.PHONY: help venv install-dev sync-constraints check-python test test-unit test-integration \
 	cov lint fmt security smoke check verify-sqlite verify-postgres release-check \
 	verify-nv02-live verify-nv03-live verify-nv04-live verify-nv05-live verify-nv06-live verify-nv07-live verify-nv07-recovery-live verify-nv08-live verify-nv09-live verify-nv10-live verify-vaultwarden-live verify-research-core-live build-poc-runner up down dev dev-smoke dev-down dev-logs logs clean
 
@@ -43,6 +43,10 @@ venv: ## Create .venv/ with the pinned Python (uv if available) and install dev 
 
 install-dev: ## Install runtime + dev/test dependencies
 	$(PIP) install -r requirements-lock.txt
+
+# Each image has its own build context, so the lock is copied into each of them.
+sync-constraints: ## Copy requirements-lock.txt into the service build contexts
+	for d in $(ORCH) $(GATEWAY) cyber-range/webui; do cp requirements-lock.txt $$d/constraints.txt; done
 
 check-python: ## Refuse unsupported Python versions (the release line is 3.11)
 	@$(PYTHON) -c 'import platform, sys; print("Python " + platform.python_version()); assert sys.version_info[:2] == (3, 11), "Nidavellir verification requires Python 3.11"'
