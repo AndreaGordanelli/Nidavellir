@@ -5,6 +5,7 @@ tested directly over synthetic file maps; the fetcher is tested by pointing
 by monkeypatching the (network-touching) `fetch_repo_files`.
 """
 import subprocess
+import time
 
 import pytest
 
@@ -71,6 +72,14 @@ def test_ports_from_dockerfile_expose():
     out = ri.analyze({"Dockerfile": "FROM x\nEXPOSE 8080/tcp 9000\n"})
     assert out["declared_ports"] == [8080, 9000]
     assert out["port_source"] == "dockerfile-expose"
+
+
+def test_blank_lines_in_a_dockerfile_are_read_in_linear_time():
+    blank = "\n" * (ri.MAX_FILE_BYTES - 64)
+    start = time.perf_counter()
+    out = ri.analyze({"Dockerfile": blank + "  FROM nginx:1.27\n\t expose 8080/tcp\n"})
+    assert time.perf_counter() - start < 2
+    assert out["declared_ports"] == [8080] and out["base_runtime"]["base"] == "nginx"
 
 
 def test_ports_from_compose_yaml_and_shorthand():
