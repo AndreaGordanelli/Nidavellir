@@ -163,6 +163,25 @@ def test_malformed_json_and_compose_do_not_raise():
     assert out["language"] == "node"  # indicator presence still detects language
 
 
+@pytest.mark.parametrize("name", [".python-version", ".nvmrc", ".ruby-version"])
+@pytest.mark.parametrize("text", ["", " \n"])
+def test_a_blank_pin_file_is_no_pin(name, text):
+    out = ri.analyze({name: text, "go.mod": "module x\ngo 1.21\n"})
+    assert out["base_runtime"] == {"kind": "go", "version": "1.21"}
+
+
+@pytest.mark.parametrize("name,text", [
+    ("compose.yml", "services: 3"),
+    ("compose.yml", "services: [web]"),
+    ("compose.yml", "services: {web: {ports: 80}}"),
+    ("compose.yml", "services: {web: [80]}"),
+    ("package.json", "[" * 50_000),
+])
+def test_an_unexpected_shape_declares_nothing(name, text):
+    out = ri.analyze({name: text})
+    assert out["port_source"] in (None, "guessed-language-default")
+
+
 # --- summarize_for_prompt -----------------------------------------------------
 
 def test_summarize_for_prompt_shape():
